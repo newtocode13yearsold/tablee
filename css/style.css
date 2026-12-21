@@ -312,32 +312,40 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .leaflet-control-zoom a { width: 40px !important; height: 40px !important; line-height: 40px !important; color: var(--ink) !important; font-size: 20px !important; }
 .leaflet-control-attribution { font-size: 10.5px; background: rgba(255,255,255,.85) !important; border-radius: 8px 0 0 0; }
 
-.cluster {
-  display: grid; place-items: center;
-  border-radius: 50%;
-  background: var(--ink); color: #fff; font-weight: 800; font-size: 13px;
-  box-shadow: 0 0 0 5px rgba(29,27,47,.18), 0 4px 12px rgba(29,27,47,.3);
-  transition: transform .15s;
+.soft-tiles { filter: saturate(.32) brightness(1.06) contrast(.9); }
+.dot-canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+.town {
+  box-sizing: border-box; width: 100%; height: 30px; justify-content: center;
+  display: flex; align-items: center; gap: 7px; white-space: nowrap;
+  padding: 0 5px 0 10px; border-radius: 999px;
+  background: #fff; color: var(--ink); font-size: 12.5px;
+  box-shadow: 0 1px 2px rgba(29,27,47,.18), 0 4px 12px rgba(29,27,47,.16);
+  cursor: pointer; transition: transform .15s, box-shadow .15s;
 }
-.cluster:hover { transform: scale(1.08); }
-.cluster.c-m { background: #3a2f5c; font-size: 13.5px; }
-.cluster.c-l { background: var(--tomato); box-shadow: 0 0 0 6px rgba(232,85,58,.22), 0 4px 14px rgba(232,85,58,.35); font-size: 14px; }
+.town b { font-weight: 700; }
+.town span {
+  background: var(--cream); color: var(--ink-2); font-weight: 700; font-size: 11.5px;
+  padding: 2px 7px; border-radius: 999px; font-variant-numeric: tabular-nums;
+}
+.town:hover { transform: scale(1.06); box-shadow: 0 2px 4px rgba(29,27,47,.2), 0 8px 20px rgba(29,27,47,.22); }
+.town:hover span { background: var(--tomato); color: #fff; }
 
 .pin {
-  width: 34px; height: 34px; border-radius: 50% 50% 50% 4px;
+  width: 30px; height: 30px; border-radius: 50% 50% 50% 4px;
   transform: rotate(-45deg);
   background: var(--gc); border: 2.5px solid #fff;
   box-shadow: 0 3px 10px rgba(29,27,47,.35);
   display: grid; place-items: center;
   transition: transform .15s;
 }
-.pin span { transform: rotate(45deg); font-size: 16px; line-height: 1; }
+.pin span { transform: rotate(45deg); font-size: 14px; line-height: 1; }
 .pin-wrap:hover .pin, .pin-wrap.is-hover .pin { transform: rotate(-45deg) scale(1.15); }
 .pin-wrap.is-active { z-index: 10000 !important; }
 .pin-wrap.is-active .pin { transform: rotate(-45deg) scale(1.3); box-shadow: 0 0 0 4px rgba(232,85,58,.35), 0 6px 16px rgba(29,27,47,.4); }
 .pin-wrap.is-closed .pin { filter: saturate(.35) brightness(1.05); }
 .pin-label {
-  position: absolute; left: 50%; top: 40px; transform: translateX(-50%);
+  position: absolute; left: 50%; top: 36px; transform: translateX(-50%);
   white-space: nowrap; font-size: 11.5px; font-weight: 700; color: var(--ink);
   text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff;
   pointer-events: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis;

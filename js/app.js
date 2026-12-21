@@ -193,8 +193,6 @@
   function applyFilters(opts) {
     computeOpenAt();
     filtered = ALL.filter(function (r) { return matches(r); });
-    buildIndex();
-    renderMarkers();
     refreshList(opts && opts.keepScroll);
     syncQuickChips();
     renderActiveFilters();
@@ -203,84 +201,197 @@
     if (!$('drawer').hidden) renderDrawer();
   }
 
-  /* ---------- carte ---------- */
-  var map, clusterIndex, markerLayer, markers = {}, meMarker, regionBounds;
+  /* ---------- carte ----------
+   * Comme les grandes cartes (Google, Airbnb) : chaque restaurant est un petit point
+   * dessiné sur un canevas (rapide, discret), et seuls quelques-uns ont une vraie épingle :
+   *  - de loin (zoom ≤ 11) : une étiquette par ville (« Lille · 412 ») ;
+   *  - de près : les premiers restaurants de la liste, avec leur nom. */
+  var map, markerLayer, markers = {}, meMarker, regionBounds, dots;
+  var TOWN_ZOOM = 11;
 
   function initMap() {
-    map = L.map('map', { zoomControl: false, preferCanvas: false, minZoom: 7, maxZoom: 19, worldCopyJump: false });
+    map = L.map('map', { zoomControl: false, minZoom: 7, maxZoom: 19, worldCopyJump: false });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
+      maxZoom: 19, className: 'soft-tiles',
       attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">contributeurs OpenStreetMap</a>',
     }).addTo(map);
+    dots = new DotLayer().addTo(map);
     markerLayer = L.layerGroup().addTo(map);
     var moveTimer;
     map.on('moveend', function () {
-      renderMarkers();
       clearTimeout(moveTimer);
-      moveTimer = setTimeout(function () { refreshList(); }, 60);
+      moveTimer = setTimeout(function () { refreshList(); }, 40);
     });
-    map.on('click', function () { if (!$('detail').hidden && !isMobile()) closeDetail(); });
+    map.on('click', function (e) {
+      var r = dots.hit(e.containerPoint);
+      if (r) { openDetail(r.id, { pan: false }); return; }
+      if (!$('detail').hidden && !isMobile()) closeDetail();
+    });
+    map.on('mousemove', function (e) {
+      map.getContainer().style.cursor = dots.hit(e.containerPoint) ? 'pointer' : '';
+    });
   }
 
-  function buildIndex() {
-    clusterIndex = new Supercluster({ radius: 70, maxZoom: 15, minPoints: 3 });
-    clusterIndex.load(filtered.map(function (r) {
-      return { type: 'Feature', properties: { id: r.id }, geometry: { type: 'Point', coordinates: [r.lon, r.lat] } };
-    }));
-  }
+  /** Tous les restaurants filtrés en petits points, sur un seul canevas. */
+  var DotLayer = L.Layer.extend({
+    onAdd: function (m) {
+      this._c = L.DomUtil.create('canvas', 'dot-canvas');
+      m.getPanes().overlayPane.appendChild(this._c);
+      this._drawn = [];
+      m.on('move resize viewreset', this.redraw, this);
+      m.on('zoomstart', this._hide, this);
+      m.on('zoomend', this._show, this);
+      this.redraw();
+    },
+    onRemove: function (m) {
+      L.DomUtil.remove(this._c);
+      m.off('move resize viewreset', this.redraw, this);
+      m.off('zoomstart', this._hide, this);
+      m.off('zoomend', this._show, this);
+    },
+    _hide: function () { this._c.style.visibility = 'hidden'; },
+    _show: function () { this._c.style.visibility = ''; this.redraw(); },
+    redraw: function () {
+      var m = this._map; if (!m) return;
+      var size = m.getSize(), dpr = window.devicePixelRatio || 1, c = this._c;
+      L.DomUtil.setPosition(c, m.containerPointToLayerPoint([0, 0]));
+      if (c.width !== size.x * dpr || c.height !== size.y * dpr) {
+        c.width = size.x * dpr; c.height = size.y * dpr;
+        c.style.width = size.x + 'px'; c.style.height = size.y + 'px';
+      }
+      var ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, size.x, size.y);
+      var z = m.getZoom(), far = z <= TOWN_ZOOM;
+      var rad = far ? (z <= 8 ? 1.6 : z <= 10 ? 2.2 : 2.8) : (z <= 13 ? 3.2 : z <= 15 ? 4.2 : 5.5);
+      var b = m.getBounds().pad(0.05), drawn = [];
+      var list = filtered || [];
+      ctx.globalAlpha = far ? 0.55 : 0.9;
+      var pinned = this.pinned || {};
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i];
+        if (!b.contains([r.lat, r.lon])) continue;
+        var p = m.latLngToContainerPoint([r.lat, r.lon]);
+        drawn.push({ r: r, x: p.x, y: p.y });
+        if (pinned[r.id]) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rad, 0, 6.2832);
+        ctx.fillStyle = far ? '#8a4a3a' : r.g.color;
+        ctx.fill();
+        if (!far) { ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+      }
+      ctx.globalAlpha = 1;
+      this._drawn = drawn; this._rad = rad; this._far = far;
+    },
+    /** Le restaurant sous le doigt / la souris (null si aucun). */
+    hit: function (pt) {
+      if (!this._drawn) return null;
+      var best = null, bd = Math.pow(Math.max(this._rad + 6, isMobile() ? 14 : 9), 2);
+      for (var i = 0; i < this._drawn.length; i++) {
+        var d = this._drawn[i], dx = d.x - pt.x, dy = d.y - pt.y, dd = dx * dx + dy * dy;
+        if (dd < bd) { bd = dd; best = d.r; }
+      }
+      return best;
+    },
+  });
 
-  function clusterIcon(count) {
-    var size = count < 25 ? 36 : count < 150 ? 46 : 58;
-    var cls = count < 25 ? 'c-s' : count < 150 ? 'c-m' : 'c-l';
-    var label = count >= 1000 ? (count / 1000).toFixed(count >= 10000 ? 0 : 1).replace('.', ',') + 'k' : count;
-    return L.divIcon({ html: '<div class="cluster ' + cls + '" style="width:' + size + 'px;height:' + size + 'px">' + label + '</div>',
-      className: '', iconSize: [size, size] });
+  function buildIndex() { /* plus de regroupement en bulles : rien à préparer */ }
+
+  function townIcon(name, n, w) {
+    return L.divIcon({
+      className: 'town-wrap',
+      html: '<div class="town"><b>' + esc(name) + '</b><span>' + nf(n) + '</span></div>',
+      iconSize: [Math.round(w), 30],
+    });
   }
-  function pinIcon(r, withLabel) {
+  function pinIcon(r, withLabel, rank) {
     var s = statusOf(r);
     var closed = s && !s.open ? ' is-closed' : '';
     return L.divIcon({
       className: 'pin-wrap' + closed + (r.id === activeId ? ' is-active' : ''),
       html: '<div class="pin" style="--gc:' + r.g.color + '"><span>' + EMOJI[r.g.id] + '</span></div>' +
         (withLabel ? '<div class="pin-label">' + esc(r.name) + '</div>' : ''),
-      iconSize: [34, 34], iconAnchor: [17, 40],
+      iconSize: [30, 30], iconAnchor: [15, 34],
     });
   }
 
+  /** Place des boîtes sans chevauchement (premier arrivé, premier servi). */
+  function makePlacer() {
+    var boxes = [];
+    return function (x, y, w, h) {
+      for (var i = 0; i < boxes.length; i++) {
+        var o = boxes[i];
+        if (x < o.x + o.w && x + w > o.x && y < o.y + o.h && y + h > o.y) return false;
+      }
+      boxes.push({ x: x, y: y, w: w, h: h });
+      return true;
+    };
+  }
+
   function renderMarkers() {
-    if (!clusterIndex) return;
-    var b = map.getBounds().pad(0.15), z = Math.round(map.getZoom());
-    var items = clusterIndex.getClusters([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], z);
-    var withLabel = z >= 16;
-    var next = {};
-    items.forEach(function (f) {
-      var c = f.geometry.coordinates, p = f.properties, key, m;
-      if (p.cluster) {
-        key = 'c' + p.cluster_id + ':' + p.point_count + ':' + z;
-        m = markers[key];
+    if (!map) return;
+    var z = map.getZoom(), next = {}, place = makePlacer();
+    var size = map.getSize();
+    if (z <= TOWN_ZOOM) {
+      // Une étiquette par ville, les plus grosses d'abord, sans qu'elles se chevauchent.
+      var b = map.getBounds(), byTown = new Map();
+      filtered.forEach(function (r) {
+        if (!r.commune || !b.contains([r.lat, r.lon])) return;
+        byTown.set(r.commune, (byTown.get(r.commune) || 0) + 1);
+      });
+      var towns = Array.from(byTown.entries()).sort(function (a, c) { return c[1] - a[1] || c[0].pop - a[0].pop; });
+      var max = isMobile() ? (z <= 9 ? 9 : 14) : (z <= 8 ? 16 : 26), shown = 0;
+      var minN = towns.length > 8 ? Math.max(2, Math.round((towns[0] ? towns[0][1] : 0) * 0.04)) : 1;
+      for (var i = 0; i < towns.length && shown < max; i++) {
+        var t = towns[i][0], n = towns[i][1];
+        if (n < minN) break;
+        var p = map.latLngToContainerPoint([t.lat, t.lon]);
+        var w = 30 + t.name.length * 7.4 + nf(n).length * 7.6, h = 30;
+        if (p.x - w / 2 < 4 || p.y - h / 2 < 4 || p.x + w / 2 > size.x - 4 || p.y + h / 2 > size.y - 4) continue;
+        if (!place(p.x - w / 2 - 6, p.y - h / 2 - 4, w + 12, h + 8)) continue;
+        var key = 't' + t.code + ':' + n, m = markers[key];
         if (!m) {
-          m = L.marker([c[1], c[0]], { icon: clusterIcon(p.point_count), keyboard: false });
-          m.on('click', function () {
-            var zz = Math.min(clusterIndex.getClusterExpansionZoom(p.cluster_id), 17);
-            map.flyTo([c[1], c[0]], zz, { duration: 0.45 });
-          });
+          m = L.marker([t.lat, t.lon], { icon: townIcon(t.name, n, w), keyboard: false, title: t.name + ' : ' + n + ' restaurants' });
+          (function (town) {
+            m.on('click', function () {
+              var pts = filtered.filter(function (r) { return r.commune === town; }).map(function (r) { return [r.lat, r.lon]; });
+              var bz = pts.length > 1 ? map.getBoundsZoom(L.latLngBounds(pts).pad(0.1)) : 14;
+              map.flyTo([town.lat, town.lon], Math.min(15, Math.max(TOWN_ZOOM + 2, bz)), { duration: 0.6 });
+            });
+          })(t);
         }
-      } else {
-        var r = BY_ID[p.id];
-        key = 'p' + r.id + (withLabel ? 'L' : '') + (r.id === activeId ? 'A' : '');
-        m = markers[key];
+        next[key] = m; shown++;
+      }
+    } else {
+      // De près : une vraie épingle pour les premiers restos de la liste (et celui qui est ouvert).
+      // On parcourt la liste dans l'ordre et on garde ceux qui ont de la place : les épingles
+      // se répartissent sur toute la carte au lieu de s'empiler au centre.
+      var top = (visible || []).slice(0, 250), maxPins = isMobile() ? 10 : 20, placed = 0;
+      if (activeId != null && BY_ID[activeId]) top = [BY_ID[activeId]].concat(top.filter(function (r) { return r.id !== activeId; }));
+      top.forEach(function (r) {
+        if (placed >= maxPins && r.id !== activeId) return;
+        var p = map.latLngToContainerPoint([r.lat, r.lon]);
+        if (!place(p.x - 22, p.y - 40, 44, 44)) { if (r.id !== activeId) return; }
+        placed++;
+        var lw = Math.min(160, r.name.length * 6.6 + 8);
+        var withLabel = z >= 13 && place(p.x - lw / 2, p.y + 2, lw, 16);
+        var key = 'p' + r.id + (withLabel ? 'L' : '') + (r.id === activeId ? 'A' : ''), m = markers[key];
         if (!m) {
           m = L.marker([r.lat, r.lon], { icon: pinIcon(r, withLabel), title: r.name, riseOnHover: true, zIndexOffset: r.id === activeId ? 5000 : 0 });
           m.on('click', function (e) { L.DomEvent.stopPropagation(e); openDetail(r.id, { pan: false }); });
           m._rid = r.id;
         }
-      }
-      next[key] = m;
-    });
+        next[key] = m;
+      });
+    }
     Object.keys(markers).forEach(function (k) { if (!next[k]) markerLayer.removeLayer(markers[k]); });
     Object.keys(next).forEach(function (k) { if (!markers[k]) markerLayer.addLayer(next[k]); });
     markers = next;
+    // Pas de point sous une épingle.
+    var pinned = {};
+    Object.keys(next).forEach(function (k) { if (next[k]._rid != null) pinned[next[k]._rid] = 1; });
+    if (dots) { dots.pinned = pinned; dots.redraw(); }
   }
   function markerEl(id) {
     for (var k in markers) if (markers[k]._rid === id) return markers[k].getElement();
@@ -324,6 +435,7 @@
     if (!keepScroll) $('panel').scrollTop = 0;
     renderMore();
     renderCount();
+    renderMarkers();
   }
 
   function renderCount() {
