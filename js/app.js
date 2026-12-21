@@ -198,6 +198,7 @@
     renderActiveFilters();
     var n = activeCount();
     $('filterCount').textContent = n; $('filterCount').hidden = !n;
+    renderVoteCta();
     if (!$('drawer').hidden) renderDrawer();
   }
 
@@ -456,6 +457,42 @@
     renderRelax();
   }
 
+  /* ---------- photos, logos, couvertures ----------
+   * Photo quand OpenStreetMap en a une (Wikimedia Commons, Panoramax), logo pour les
+   * chaînes (Wikidata), sinon une couverture dessinée avec l'emoji de la cuisine. */
+  var COMMONS = 'https://commons.wikimedia.org/wiki/Special:FilePath/';
+  function photoUrl(r, w) {
+    var p = r.photo, v = p.slice(2);
+    if (p[0] === 'c') return COMMONS + encodeURIComponent(v) + '?width=' + w;
+    if (p[0] === 'p') return 'https://api.panoramax.xyz/api/pictures/' + v + '/' + (w > 200 ? 'sd' : 'thumb') + '.jpg';
+    if (p[0] === 'u') return v;
+    return '';
+  }
+  function photoCredit(r) {
+    var p = r.photo, v = p.slice(2);
+    if (p[0] === 'c') return { label: 'Wikimedia Commons', url: 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(v) };
+    if (p[0] === 'p') return { label: 'Panoramax', url: 'https://api.panoramax.xyz/#focus=pic&pic=' + v };
+    try { return { label: new URL(v).hostname.replace(/^www\./, ''), url: v }; } catch (e) { return { label: 'site du restaurant', url: v }; }
+  }
+  function logoUrl(r, w) { return r.logo ? COMMONS + encodeURIComponent(r.logo) + '?width=' + w : ''; }
+  var coverCache = {};
+  function coverBg(g) {
+    if (coverCache[g.id]) return coverCache[g.id];
+    var e = EMOJI[g.id];
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="132" height="132"><g font-size="28" opacity=".2" font-family="Apple Color Emoji,Segoe UI Emoji,Noto Color Emoji,sans-serif">' +
+      '<text x="8" y="40" transform="rotate(-16 24 30)">' + e + '</text><text x="74" y="104" transform="rotate(14 90 92)">' + e + '</text></g></svg>';
+    return (coverCache[g.id] = 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")');
+  }
+  function imgTag(src, cls) {
+    return '<img class="' + cls + '" src="' + esc(src) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">';
+  }
+  function badgeHtml(r) {
+    var ph = r.photo && photoUrl(r, 120), lg = !ph && logoUrl(r, 96);
+    if (ph) return '<div class="card-badge has-photo" aria-hidden="true" data-emoji="' + EMOJI[r.g.id] + '">' + imgTag(ph, 'b-img') + '</div>';
+    if (lg) return '<div class="card-badge has-logo" aria-hidden="true" data-emoji="' + EMOJI[r.g.id] + '">' + imgTag(lg, 'b-img') + '</div>';
+    return '<div class="card-badge" aria-hidden="true">' + EMOJI[r.g.id] + '</div>';
+  }
+
   function cardHtml(r) {
     var meta = ['<span class="genre">' + esc(r.g.short) + '</span>'];
     if (r.countryLabel && r.countryLabel !== 'France' && r.g.id !== 'monde') meta.push(esc(r.countryLabel));
@@ -470,7 +507,7 @@
     return '<li class="card" data-id="' + r.id + '" style="--gc:' + r.g.color + '" tabindex="0">' +
       '<button class="fav-btn' + (fav ? ' is-fav' : '') + '" type="button" data-fav="' + r.id + '" aria-pressed="' + fav + '" aria-label="Favori : ' + esc(r.name) + '">' +
       '<svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg></button>' +
-      '<div class="card-badge" aria-hidden="true">' + EMOJI[r.g.id] + '</div>' +
+      badgeHtml(r) +
       '<div class="card-main">' +
       '<div class="card-title"><h3>' + esc(r.name) + '</h3>' + (me ? '<span class="card-dist">' + fmtDist(r._d) + '</span>' : '') + '</div>' +
       '<p class="card-meta">' + meta.join('<span class="sep">•</span>') + '</p>' +
@@ -525,12 +562,96 @@
     return 'https://www.openstreetmap.org/' + type + '/' + id.slice(1);
   }
 
+  /* « Y aller » : on laisse choisir l'appli de navigation. */
+  var NAV_KEY = 'tablee_nav_v1';
+  function navApps(r) {
+    var ll = r.lat + ',' + r.lon, q = encodeURIComponent(r.name);
+    var apps = [
+      { id: 'google', label: 'Google Maps', mark: 'G', url: 'https://www.google.com/maps/dir/?api=1&destination=' + ll },
+      { id: 'apple', label: 'Plans (Apple)', mark: '', url: 'https://maps.apple.com/?daddr=' + ll + '&q=' + q },
+      { id: 'waze', label: 'Waze', mark: 'W', url: 'https://waze.com/ul?ll=' + ll + '&navigate=yes' },
+    ];
+    var last = '';
+    try { last = localStorage.getItem(NAV_KEY) || ''; } catch (e) {}
+    apps.sort(function (a, b) { return (b.id === last) - (a.id === last); });
+    return apps;
+  }
+
+  /* « Signaler un problème » : envoie une note publique à OpenStreetMap, que des
+   * bénévoles traitent. Pas de compte, pas de nom : juste le message. */
+  var REPORT_KEY = 'tablee_reports_v1';
+  var REASONS = [
+    { id: 'closed', label: 'Fermé définitivement' },
+    { id: 'hours', label: 'Horaires faux' },
+    { id: 'place', label: 'Mauvais emplacement' },
+    { id: 'name', label: 'Nom ou cuisine faux' },
+    { id: 'other', label: 'Autre chose' },
+  ];
+  var reportState = { reason: '', sending: false };
+  function reportedList() { try { return JSON.parse(localStorage.getItem(REPORT_KEY) || '{}'); } catch (e) { return {}; } }
+  function reportHtml(r, open) {
+    var done = reportedList()[r.id];
+    var head = '<h4>Une erreur sur cette fiche&nbsp;?</h4>';
+    if (done) {
+      return head + '<p class="d-note d-report-done">✓ Merci, vous l’avez signalée. <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/note/' + esc(String(done)) + '">Suivre le signalement</a></p>';
+    }
+    if (!open) {
+      return head + '<p class="d-note">Les infos viennent d’OpenStreetMap, la carte libre que tout le monde peut corriger.</p>' +
+        '<div class="d-report-btns"><button class="btn btn-soft btn-s" type="button" data-report="open">Signaler un problème</button>' +
+        '<a class="d-report-self" target="_blank" rel="noopener" href="' + osmUrl(r.id) + '">Corriger moi-même</a></div>';
+    }
+    return head + '<form class="d-report" id="reportForm">' +
+      '<p class="d-note">Qu’est-ce qui ne va pas&nbsp;?</p><div class="pills pills-s" role="group" aria-label="Problème">' +
+      REASONS.map(function (o) { return '<button type="button" class="pill" data-reason="' + o.id + '" aria-pressed="' + (reportState.reason === o.id) + '">' + o.label + '</button>'; }).join('') + '</div>' +
+      '<textarea id="reportText" rows="2" maxlength="500" placeholder="Un détail qui aide (facultatif) : nouveaux horaires, nouveau nom…" aria-label="Précisions"></textarea>' +
+      '<p class="d-note">Votre message sera <b>public</b> sur OpenStreetMap, sans votre nom. Des bénévoles corrigeront la carte.</p>' +
+      '<p class="ai-error" id="reportError" role="alert" hidden></p>' +
+      '<div class="d-report-btns"><button class="btn btn-primary btn-s" type="submit" id="reportSend"' + (reportState.reason ? '' : ' disabled') + '>Envoyer</button>' +
+      '<button class="btn btn-soft btn-s" type="button" data-report="cancel">Annuler</button></div></form>';
+  }
+  function renderReport(r, open) {
+    var sec = $('reportSec'); if (!sec) return;
+    var keep = $('reportText') ? $('reportText').value : '';
+    sec.innerHTML = reportHtml(r, open);
+    if ($('reportText')) $('reportText').value = keep;
+  }
+  function sendReport(r) {
+    if (reportState.sending || !reportState.reason) return;
+    var reason = REASONS.filter(function (o) { return o.id === reportState.reason; })[0];
+    var extra = ($('reportText').value || '').trim();
+    if (reason.id === 'other' && extra.length < 5) { var er = $('reportError'); er.textContent = 'Dites-nous en quelques mots ce qui ne va pas.'; er.hidden = false; return; }
+    var text = reason.label + ' : « ' + r.name + ' » ' + osmUrl(r.id) + (extra ? '\n' + extra : '') +
+      '\n\n(Signalé par un visiteur de Tablée, carte des restaurants des Hauts-de-France.)';
+    reportState.sending = true;
+    $('reportSend').disabled = true; $('reportSend').textContent = 'Envoi…';
+    var body = 'lat=' + r.lat + '&lon=' + r.lon + '&text=' + encodeURIComponent(text);
+    fetch('https://api.openstreetmap.org/api/0.6/notes.json', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body,
+    }).then(function (res) {
+      if (!res.ok) throw new Error(res.status);
+      return res.json();
+    }).then(function (j) {
+      var id = j && j.properties && j.properties.id;
+      var list = reportedList(); list[r.id] = id || 1;
+      try { localStorage.setItem(REPORT_KEY, JSON.stringify(list)); } catch (e) {}
+      reportState = { reason: '', sending: false };
+      if (activeId === r.id) renderReport(r);
+      toast('Merci ! Votre signalement est envoyé.');
+    }).catch(function () {
+      reportState.sending = false;
+      var er = $('reportError');
+      if (er) { er.textContent = 'L’envoi n’a pas marché. Vérifiez votre connexion et réessayez.'; er.hidden = false; }
+      if ($('reportSend')) { $('reportSend').disabled = false; $('reportSend').textContent = 'Envoyer'; }
+    });
+  }
+
   function openDetail(id, opts) {
     var r = BY_ID[id];
     if (!r) return;
     opts = opts || {};
     var prev = activeId;
     activeId = id;
+    if (prev !== id) reportState = { reason: '', sending: false };
     var s = statusOf(r);
     var addr = [r.street, r.commune ? (r.commune.cp + ' ' + r.commune.name).trim() : ''].filter(Boolean).join(', ');
     var gq = encodeURIComponent(r.name + ' ' + (r.commune ? r.commune.name : ''));
@@ -542,12 +663,16 @@
     var fav = favs.has(r.id);
     var cuisineFr = Cuisines.tagsFr(r.cuisine);
 
+    var heroPhoto = r.photo ? photoUrl(r, 800) : '', credit = r.photo ? photoCredit(r) : null;
+    var heroLogo = !heroPhoto && r.logo ? logoUrl(r, 160) : '';
     $('detailCard').innerHTML =
-      '<div class="d-hero" style="--gc:' + r.g.color + '">' +
+      '<div class="d-hero' + (heroPhoto ? ' has-photo' : '') + '" style="--gc:' + r.g.color + ';--cover:' + coverBg(r.g).replace(/"/g, '&quot;') + '">' +
+        (heroPhoto ? '<div class="d-photo">' + imgTag(heroPhoto, 'd-photo-img') +
+          '<a class="d-credit" target="_blank" rel="noopener" href="' + esc(credit.url) + '">Photo&nbsp;: ' + esc(credit.label) + '</a></div>' : '') +
         '<button class="icon-btn d-fav' + (fav ? ' is-fav' : '') + '" type="button" data-fav="' + r.id + '" aria-pressed="' + fav + '" aria-label="Ajouter aux favoris">' +
           '<svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg></button>' +
         '<button class="icon-btn d-close" type="button" id="detailClose" aria-label="Fermer la fiche"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>' +
-        '<div class="d-emoji" aria-hidden="true">' + EMOJI[r.g.id] + '</div>' +
+        (heroPhoto ? '' : '<div class="d-emoji' + (heroLogo ? ' has-logo' : '') + '" aria-hidden="true" data-emoji="' + EMOJI[r.g.id] + '">' + (heroLogo ? imgTag(heroLogo, 'b-img') : EMOJI[r.g.id]) + '</div>') +
         '<h2 id="dName">' + esc(r.name) + '</h2>' +
         '<div class="d-sub"><span class="genre">' + esc(r.g.label) + '</span>' +
           (r.countryLabel ? '<span>· ' + esc(r.countryLabel) + '</span>' : '') +
@@ -556,11 +681,15 @@
         '<div class="d-status">' + (s ? statusHtml(r) : '<span class="status">Horaires inconnus</span>') + '</div>' +
       '</div>' +
       '<div class="d-actions">' +
-        '<a class="d-act" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=' + r.lat + ',' + r.lon + '"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2-8-8-2Z"/></svg></span>Itinéraire</a>' +
+        '<button class="d-act" type="button" id="btnRoute" aria-expanded="false" aria-controls="routeMenu"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2-8-8-2Z"/></svg></span>Y aller</button>' +
         '<a class="d-act' + (r.phone ? '' : ' is-disabled') + '" href="' + (r.phone ? 'tel:' + esc(r.phone.replace(/[^\d+]/g, '')) : '#') + '"' + (r.phone ? '' : ' aria-disabled="true" tabindex="-1"') + '><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg></span>Appeler</a>' +
         '<a class="d-act' + (r.web ? '' : ' is-disabled') + '" target="_blank" rel="noopener" href="' + (r.web ? esc(r.web) : '#') + '"' + (r.web ? '' : ' aria-disabled="true" tabindex="-1"') + '><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.7 5.7 3.7 9s-1.2 6.3-3.7 9c-2.5-2.7-3.7-5.7-3.7-9S9.5 5.7 12 3"/></svg></span>Site web</a>' +
         '<button class="d-act" type="button" id="btnShare"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg></span>Partager</button>' +
       '</div>' +
+      '<div class="d-route" id="routeMenu" hidden><p>Ouvrir l’itinéraire avec&nbsp;:</p><div class="d-route-apps">' +
+        navApps(r).map(function (a) {
+          return '<a class="d-route-app" target="_blank" rel="noopener" data-nav="' + a.id + '" href="' + esc(a.url) + '"><span class="nav-logo nav-' + a.id + '" aria-hidden="true">' + a.mark + '</span>' + a.label + '</a>';
+        }).join('') + '</div></div>' +
       '<div class="d-sec"><h4>Adresse</h4>' +
         '<div class="d-row"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21Z"/><circle cx="12" cy="9.5" r="2.5"/></svg><div>' + (addr ? esc(addr) : '<span class="d-unknown">Adresse non précisée</span>') +
           (me ? '<br><small style="color:var(--muted)">à ' + fmtDist(meters(me.lat, me.lon, r.lat, r.lon)) + ' de vous</small>' : '') + '</div></div>' +
@@ -577,12 +706,17 @@
           return '<button type="button" data-goto="' + n.o.id + '" style="--gc:' + n.o.g.color + '"><span class="mini">' + EMOJI[n.o.g.id] + '</span>' +
             '<span><b>' + esc(n.o.name) + '</b><small>' + esc(n.o.g.short) + ' · ' + fmtDist(n.d) + '</small></span></button>';
         }).join('') + '</div></div>' : '') +
-      '<div class="d-sec"><p class="d-note">Source&nbsp;: OpenStreetMap. Une info manque ou est fausse&nbsp;? <a target="_blank" rel="noopener" href="' + osmUrl(r.id) + '">Corriger cette fiche</a> — c’est libre et ça profite à tous.</p></div>';
+      '<div class="d-sec d-report-sec" id="reportSec">' + reportHtml(r) + '</div>';
 
     $('detail').hidden = false;
     $('detailCard').scrollTop = 0;
     $('detailClose').onclick = closeDetail;
     $('btnShare').onclick = function () { share(r); };
+    $('btnRoute').onclick = function () {
+      var m = $('routeMenu'), open = m.hidden;
+      m.hidden = !open; this.setAttribute('aria-expanded', open);
+      if (open) m.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    };
 
     if (history.replaceState) history.replaceState(null, '', '#r=' + r.id);
     markActiveCard();
@@ -1098,6 +1232,152 @@
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
 
+  /* ---------- « Surprenez-moi » ----------
+   * Une carte qui se retourne sur un resto tiré au hasard parmi les résultats.
+   * « Un autre » en tire un nouveau sans remontrer les mêmes. */
+  var surprise = { pool: [], seen: {}, current: null, busy: false, back: null };
+  function surprisePool() {
+    var pool = visible.length ? visible : filtered;
+    // Quand on connaît les horaires, on préfère ce qui est ouvert maintenant.
+    var open = pool.filter(function (r) { var st = statusOf(r); return st && st.open; });
+    return { list: open.length >= 3 ? open : pool, openOnly: open.length >= 3 };
+  }
+  function openSurprise() {
+    var p = surprisePool();
+    if (!p.list.length) { toast('Aucun restaurant à tirer au sort avec ces filtres'); return; }
+    surprise = { pool: p.list, seen: {}, current: null, busy: false, back: document.activeElement };
+    $('surprisePool').textContent = 'Tiré au sort parmi ' + plural(p.list.length, 'restaurant', 'restaurants') +
+      (p.openOnly ? (p.list.length > 1 ? ' ouverts' : ' ouvert') + ' maintenant' : '') + (visible.length ? ' de la zone' : '') + '.';
+    $('flipInner').className = 'flip-inner';
+    $('surpriseBackdrop').hidden = false; $('surpriseBox').hidden = false;
+    drawSurprise();
+    $('surpriseGo').focus();
+  }
+  function closeSurprise() {
+    if ($('surpriseBox').hidden) return;
+    $('surpriseBox').hidden = true; $('surpriseBackdrop').hidden = true;
+    if (surprise.back && surprise.back.focus) surprise.back.focus();
+  }
+  function surpriseFace(r) {
+    var ph = r.photo && photoUrl(r, 400), lg = !ph && logoUrl(r, 160);
+    var meta = [esc(r.g.short), priceHtml(r.price, r.priceKnown)];
+    if (r.commune) meta.push(esc(r.commune.name));
+    var d = me ? fmtDist(meters(me.lat, me.lon, r.lat, r.lon)) : '';
+    return '<div class="sf-art" style="--gc:' + r.g.color + ';--cover:' + coverBg(r.g).replace(/"/g, '&quot;') + '">' +
+      (ph ? imgTag(ph, 'sf-photo') : '<span class="sf-emoji" data-emoji="' + EMOJI[r.g.id] + '">' + (lg ? imgTag(lg, 'b-img') : EMOJI[r.g.id]) + '</span>') + '</div>' +
+      '<div class="sf-body"><h3>' + esc(r.name) + '</h3><p class="card-meta">' + meta.join('<span class="sep">•</span>') + '</p>' +
+      '<div class="sf-foot">' + statusHtml(r) + (d ? '<span class="sf-dist">à ' + d + '</span>' : '') + '</div></div>';
+  }
+  function drawSurprise() {
+    if (surprise.busy) return;
+    var left = surprise.pool.filter(function (r) { return !surprise.seen[r.id]; });
+    if (!left.length) {
+      // Tout a été vu : on recommence, sans retomber tout de suite sur le même.
+      surprise.seen = {};
+      left = surprise.pool.filter(function (r) { return r.id !== surprise.current; });
+      if (!left.length) left = surprise.pool;
+    }
+    var r = left[Math.floor(Math.random() * left.length)];
+    surprise.seen[r.id] = 1; surprise.current = r.id;
+    var inner = $('flipInner');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      $('flipFront').innerHTML = surpriseFace(r); inner.classList.add('is-front'); return;
+    }
+    surprise.busy = true;
+    $('surpriseAgain').disabled = true;
+    var wasFront = inner.classList.contains('is-front');
+    inner.classList.remove('is-front');
+    setTimeout(function () {
+      $('flipFront').innerHTML = surpriseFace(r);
+      inner.classList.add('is-shuffle');
+      setTimeout(function () {
+        inner.classList.remove('is-shuffle');
+        inner.classList.add('is-front');
+        setTimeout(function () { surprise.busy = false; $('surpriseAgain').disabled = false; }, 450);
+      }, 650);
+    }, wasFront ? 420 : 40);
+  }
+
+  /* ---------- Installer l'appli ----------
+   * Android / ordinateur : le navigateur propose l'installation (beforeinstallprompt),
+   * on affiche alors le bouton « Installer ». iPhone : pas d'événement, on explique
+   * le geste « Partager → Sur l'écran d'accueil ». Déjà installée : rien. */
+  var installEvt = null;
+  function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+  function isIos() { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function bindInstall() {
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    }
+    if (isStandalone()) return;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault(); installEvt = e; $('btnInstall').hidden = false;
+    });
+    window.addEventListener('appinstalled', function () { $('btnInstall').hidden = true; installEvt = null; toast('Tablée est sur votre écran d’accueil'); });
+    if (isIos()) $('btnInstall').hidden = false;
+    $('btnInstall').addEventListener('click', function () {
+      if (installEvt) {
+        installEvt.prompt();
+        installEvt.userChoice.then(function (c) { if (c.outcome === 'accepted') $('btnInstall').hidden = true; installEvt = null; });
+        return;
+      }
+      showVoteBox('<div class="vote-done" aria-hidden="true">📲</div><h2 id="voteTitle">Mettre Tablée sur l’iPhone</h2>' +
+        '<ol class="ios-steps"><li>Touchez <b>Partager</b> <span class="ios-share" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4M6 11H5v10h14V11h-1"/></svg></span> en bas de Safari.</li>' +
+        '<li>Choisissez <b>Sur l’écran d’accueil</b>.</li><li>Touchez <b>Ajouter</b>. C’est tout&nbsp;!</li></ol>' +
+        '<p class="vote-lead">Tablée s’ouvrira comme une appli, en plein écran, et marchera même sans réseau.</p>' +
+        '<button class="btn btn-primary vote-go" type="button" data-vote="close">Compris</button>');
+    });
+  }
+
+  /* ---------- « Ce soir près de moi » ----------
+   * Un seul bouton pour le cas le plus courant : où manger bientôt, pas loin.
+   * Garde les envies déjà choisies (cuisine, prix, régime) et remplace le lieu et l'heure. */
+  function tonightPlan() {
+    var n = new Date(), m = n.getHours() * 60 + n.getMinutes();
+    if (m < 11 * 60) return { label: 'Ce midi près de moi', say: 'ce midi', min: 12 * 60 + 30 };
+    if (m < 14 * 60 + 30) return { label: 'Ce midi près de moi', say: 'maintenant', now: true };
+    if (m < 18 * 60 + 30) return { label: 'Ce soir près de moi', say: 'ce soir', min: 20 * 60 };
+    if (m < 22 * 60) return { label: 'Ce soir près de moi', say: 'maintenant', now: true };
+    return { label: 'Ouvert près de moi', say: 'maintenant', now: true };
+  }
+  function renderTonightLabel() { var el = $('tonightLabel'); if (el) el.textContent = tonightPlan().label; }
+  function runTonight() {
+    var plan = tonightPlan();
+    var apply = function (origin) {
+      F.commune = -1; F.text = ''; F.favs = false; F.unknownHours = false; pickOther = false;
+      F.origin = origin;
+      if (plan.now) F.open = 'now';
+      else { F.open = 'at'; F.when = { day: 0, min: plan.min }; }
+      computeOpenAt();
+      // On élargit le cercle jusqu'à avoir un vrai choix.
+      var steps = [1, 2, 3, 5, 10, 20, 50], d = steps[steps.length - 1];
+      for (var i = 0; i < steps.length; i++) {
+        F.dist = steps[i];
+        var n = 0;
+        for (var j = 0; j < ALL.length && n < 8; j++) if (matches(ALL[j])) n++;
+        if (n >= 8) { d = steps[i]; break; }
+      }
+      F.dist = d;
+      $('q').value = ''; $('qClear').hidden = true;
+      $('sort').value = 'near';
+      applyFilters();
+      var o = origin || me;
+      map.flyToBounds(L.latLng(o.lat, o.lon).toBounds(d * 2000), { duration: 0.7 });
+      toast(filtered.length ? plural(filtered.length, 'resto ouvert', 'restos ouverts') + ' ' + plan.say + ' à moins de ' + String(d).replace('.', ',') + ' km'
+        : 'Rien d’ouvert ' + plan.say + ' tout près avec ces envies. Retirez un filtre ?');
+      if (isMobile()) setSheet(true);
+    };
+    if (me) { apply(null); return; }
+    locate(function (ok) {
+      if (ok) apply(null);
+      else {
+        var c = map.getCenter();
+        apply({ lat: c.lat, lon: c.lng, label: 'ce coin de la carte' });
+        setTimeout(function () { toast('Sans votre position, on cherche autour du centre de la carte'); }, 2600);
+      }
+    });
+  }
+
   /* ---------- position ---------- */
   function locate(done) {
     if (!navigator.geolocation) { toast('Votre navigateur ne donne pas la position'); if (done) done(false); return; }
@@ -1163,6 +1443,8 @@
 
   /* ---------- événements ---------- */
   function bind() {
+    bindVote();
+    bindInstall();
     var q = $('q'), sgTimer;
     q.addEventListener('input', function () { clearTimeout(sgTimer); sgTimer = setTimeout(suggest, 90); });
     q.addEventListener('focus', function () { if (q.value.length >= 2) suggest(); });
@@ -1186,6 +1468,7 @@
     $('quickbar').addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
       if (b.id === 'btnFilters') openDrawer();
+      else if (b.id === 'btnTonight') runTonight();
       else if (b.dataset.quick) quick(b.dataset.quick);
       else if (b.dataset.qgenre) { toggleSet(F.genres, b.dataset.qgenre); applyFilters(); }
     });
@@ -1200,13 +1483,13 @@
     $('btnZoomOut').addEventListener('click', function () { map.zoomOut(2); });
     $('btnResetEmpty').addEventListener('click', resetFilters);
     $('btnSurprise').addEventListener('click', function () {
-      var pool = visible.length ? visible : filtered;
-      if (!pool.length) { toast('Aucun restaurant à tirer au sort avec ces filtres'); return; }
       var btn = $('btnSurprise'); btn.classList.remove('rolling'); void btn.offsetWidth; btn.classList.add('rolling');
-      var r = pool[Math.floor(Math.random() * pool.length)];
-      toast('Et pourquoi pas… ' + r.name + ' ?');
-      openDetail(r.id);
+      openSurprise();
     });
+    $('surpriseAgain').addEventListener('click', drawSurprise);
+    $('surpriseGo').addEventListener('click', function () { var id = surprise.current; closeSurprise(); if (id) openDetail(id); });
+    $('surpriseClose').addEventListener('click', closeSurprise);
+    $('surpriseBackdrop').addEventListener('click', closeSurprise);
 
     $('results').addEventListener('click', function (e) {
       var fb = e.target.closest('[data-fav]');
@@ -1224,8 +1507,26 @@
       var c = e.target.closest('.card'); if (!c) return;
       var el = markerEl(c.dataset.id); if (el) el.classList.remove('is-hover');
     });
+    $('detailCard').addEventListener('submit', function (e) {
+      if (e.target.id === 'reportForm') { e.preventDefault(); if (BY_ID[activeId]) sendReport(BY_ID[activeId]); }
+    });
+    // Image qui ne charge pas : on remet l'emoji de la cuisine.
+    document.addEventListener('error', function (e) {
+      var img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+      var box = img.closest('[data-emoji]');
+      if (box) { box.classList.remove('has-photo', 'has-logo'); box.textContent = box.dataset.emoji; }
+      else if (img.classList.contains('d-photo-img')) { var ph = img.closest('.d-photo'); if (ph) ph.remove(); }
+    }, true);
     $('detailCard').addEventListener('click', function (e) {
       var fb = e.target.closest('[data-fav]'); if (fb) { toggleFav(fb.dataset.fav); return; }
+      var r = BY_ID[activeId];
+      var nav = e.target.closest('[data-nav]');
+      if (nav) { try { localStorage.setItem(NAV_KEY, nav.dataset.nav); } catch (err) {} return; }
+      var rp = e.target.closest('[data-report]');
+      if (rp && r) { if (rp.dataset.report === 'cancel') reportState.reason = ''; renderReport(r, rp.dataset.report === 'open'); return; }
+      var rs = e.target.closest('[data-reason]');
+      if (rs && r) { reportState.reason = rs.dataset.reason; renderReport(r, true); if ($('reportText') && rs.dataset.reason === 'other') $('reportText').focus(); return; }
       var g = e.target.closest('[data-goto]'); if (g) openDetail(g.dataset.goto);
     });
 
@@ -1239,7 +1540,9 @@
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if (!$('aiBox').hidden) closeAi();
+      if (!$('voteBox').hidden) closeVote();
+      else if (!$('surpriseBox').hidden) closeSurprise();
+      else if (!$('aiBox').hidden) closeAi();
       else if (!$('drawer').hidden) closeDrawer();
       else if (!$('detail').hidden) closeDetail();
     });
@@ -1259,7 +1562,9 @@
     }, { passive: true });
     window.addEventListener('hashchange', fromHash);
     // Les horaires bougent : on rafraîchit les badges chaque minute.
+    renderTonightLabel();
     setInterval(function () {
+      renderTonightLabel();
       if (F.open === 'now') applyFilters({ keepScroll: true });
       else document.querySelectorAll('.card').forEach(function (c) {
         var r = BY_ID[c.dataset.id], st = c.querySelector('.status');
@@ -1269,6 +1574,8 @@
   }
 
   function fromHash() {
+    var v = /#vote=([A-Za-z0-9]{8})/.exec(location.hash);
+    if (v) { openVote(v[1]); return; }
     var m = /#r=([nwr]\d+)/.exec(location.hash);
     if (m && BY_ID[m[1]]) openDetail(m[1]);
   }
@@ -1283,6 +1590,215 @@
   var WEEKDAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
   var aiState = null;   // { text, summary, warn }
   var aiBusy = false, aiFocusBack = null;
+
+  /* ---------- « On mange où ? » : un vote entre amis ----------
+   * Depuis les favoris, on crée une petite liste sur le serveur (ai/src/index.js, base D1),
+   * on envoie le lien #vote=ID, et chacun met des 👍. Pas de compte : chaque navigateur
+   * tire un numéro au hasard pour qu'on ne vote pas deux fois. */
+  var VOTE_URL = AI_URL.replace(/\/parse$/, '/list');
+  var VOTER_KEY = 'tablee_voter_v1', NAME_KEY = 'tablee_name_v1';
+  var vote = { id: null, data: null, timer: null, back: null, picks: null, busy: false };
+  function voterId() {
+    var v = '';
+    try { v = localStorage.getItem(VOTER_KEY) || ''; } catch (e) {}
+    if (!/^[A-Za-z0-9]{12,40}$/.test(v)) {
+      var b = new Uint8Array(16); crypto.getRandomValues(b);
+      v = Array.prototype.map.call(b, function (x) { return 'abcdefghijkmnopqrstuvwxyz23456789'[x % 33]; }).join('');
+      try { localStorage.setItem(VOTER_KEY, v); } catch (e) {}
+    }
+    return v;
+  }
+  function myName() { try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; } }
+  function saveName(n) { try { localStorage.setItem(NAME_KEY, n); } catch (e) {} }
+  function api(path, body) {
+    return fetch(VOTE_URL + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (j) {
+          if (!res.ok) throw new Error(j.error || 'Les votes sont indisponibles pour le moment.');
+          return j;
+        });
+      }, function () { throw new Error('Pas de connexion. Vérifiez internet et réessayez.'); });
+  }
+  function renderVoteCta() {
+    var show = F.favs && favs.size >= 2;
+    $('voteCta').hidden = !show;
+  }
+  function showVoteBox(html) {
+    if ($('voteBox').hidden) vote.back = document.activeElement;
+    $('voteBody').innerHTML = html;
+    $('voteBackdrop').hidden = false; $('voteBox').hidden = false;
+  }
+  function closeVote() {
+    if ($('voteBox').hidden) return;
+    $('voteBox').hidden = true; $('voteBackdrop').hidden = true;
+    clearInterval(vote.timer); vote.timer = null; vote.id = null;
+    if (/#vote=/.test(location.hash) && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+    if (vote.back && vote.back.focus) vote.back.focus();
+  }
+  function miniRow(r, right) {
+    var meta = [esc(r.g.short)];
+    if (r.commune) meta.push(esc(r.commune.name));
+    if (me) meta.push(fmtDist(meters(me.lat, me.lon, r.lat, r.lon)));
+    return badgeHtml(r) + '<div class="v-main"><b>' + esc(r.name) + '</b><span class="card-meta">' + meta.join('<span class="sep">•</span>') + '</span>' + statusHtml(r) + '</div>' + right;
+  }
+
+  // 1. Créer : on choisit les restos, un titre, son prénom.
+  function openVoteCreate() {
+    var list = ALL.filter(function (r) { return favs.has(r.id); });
+    if (list.length < 2) { toast('Ajoutez au moins 2 favoris (♥) pour lancer un vote'); return; }
+    vote.picks = {};
+    list.slice(0, 12).forEach(function (r) { vote.picks[r.id] = 1; });
+    showVoteBox(
+      '<h2 id="voteTitle">Organiser un vote</h2>' +
+      '<p class="vote-lead">Vos amis reçoivent un lien, mettent un 👍 à leurs préférés, et tout le monde voit le gagnant.</p>' +
+      '<label class="vote-field">Le titre<input id="voteName" maxlength="60" value="On mange où ?"></label>' +
+      '<label class="vote-field">Votre prénom <small>(pour que vos amis sachent qui vote)</small><input id="voterName" maxlength="20" autocomplete="given-name" value="' + esc(myName()) + '" placeholder="ex. Léa"></label>' +
+      '<p class="vote-sub">Les restaurants (' + list.length + (list.length > 12 ? ', 12 au plus' : '') + ')</p>' +
+      '<ul class="vote-list vote-pick">' + list.map(function (r) {
+        return '<li><label class="v-row">' + miniRow(r, '<input type="checkbox" data-pick="' + r.id + '"' + (vote.picks[r.id] ? ' checked' : '') + '>') + '</label></li>';
+      }).join('') + '</ul>' +
+      '<p class="ai-error" id="voteError" role="alert" hidden></p>' +
+      '<button class="btn btn-primary vote-go" type="button" id="voteCreate">Créer le vote et l’envoyer</button>');
+    syncPickButton();
+    $('voteName').focus();
+  }
+  function syncPickButton() {
+    var n = Object.keys(vote.picks).length, b = $('voteCreate');
+    b.disabled = n < 2 || n > 12;
+    b.textContent = n < 2 ? 'Gardez au moins 2 restaurants' : n > 12 ? 'Gardez 12 restaurants au plus' : 'Créer le vote et l’envoyer';
+  }
+  function createVote() {
+    if (vote.busy) return;
+    var ids = Object.keys(vote.picks), title = $('voteName').value.trim() || 'On mange où ?';
+    var name = $('voterName').value.trim(); saveName(name);
+    vote.busy = true; $('voteCreate').disabled = true; $('voteCreate').textContent = 'Création…';
+    api('', { ids: ids, title: title }).then(function (j) {
+      vote.busy = false;
+      showVoteShare(j.id, title);
+    }).catch(function (err) {
+      vote.busy = false; syncPickButton();
+      var e = $('voteError'); e.textContent = err.message; e.hidden = false;
+    });
+  }
+
+  // 2. Partager le lien.
+  function voteLink(id) { return location.href.split('#')[0].split('?')[0] + '#vote=' + id; }
+  function showVoteShare(id, title) {
+    var link = voteLink(id);
+    showVoteBox(
+      '<div class="vote-done" aria-hidden="true">🎉</div>' +
+      '<h2 id="voteTitle">Le vote est prêt&nbsp;!</h2>' +
+      '<p class="vote-lead">Envoyez ce lien à vos amis (SMS, WhatsApp…). Il marche 60 jours.</p>' +
+      '<div class="vote-link"><input id="voteLinkInput" readonly value="' + esc(link) + '" aria-label="Lien du vote">' +
+      '<button class="btn btn-soft btn-s" type="button" data-vote="copy">Copier</button></div>' +
+      '<div class="vote-actions">' +
+      (navigator.share ? '<button class="btn btn-primary" type="button" data-vote="share">Envoyer le lien</button>' : '') +
+      '<button class="btn ' + (navigator.share ? 'btn-soft' : 'btn-primary') + '" type="button" data-vote="open" data-id="' + id + '">Voter moi aussi</button></div>');
+    vote.shareTitle = title;
+  }
+  function copyText(text) {
+    var done = function () { toast('Lien copié'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    else fallback();
+    function fallback() { var i = $('voteLinkInput'); if (i) { i.select(); try { document.execCommand('copy'); done(); } catch (e) {} } }
+  }
+
+  // 3. Voter.
+  function openVote(id) {
+    vote.id = id;
+    if (history.replaceState && location.hash !== '#vote=' + id) history.replaceState(null, '', '#vote=' + id);
+    showVoteBox('<h2 id="voteTitle">Chargement du vote…</h2><div class="vote-loading" aria-hidden="true"></div>');
+    loadVote(true);
+    clearInterval(vote.timer);
+    vote.timer = setInterval(function () { if (!document.hidden && vote.id) loadVote(false); }, 15000);
+  }
+  function loadVote(first) {
+    var id = vote.id;
+    api('/' + id + '?voter=' + voterId()).then(function (j) {
+      if (vote.id !== id) return;
+      vote.data = j; renderVote();
+    }).catch(function (err) {
+      if (!first || vote.id !== id) return;
+      clearInterval(vote.timer);
+      showVoteBox('<h2 id="voteTitle">Oups</h2><p class="vote-lead">' + esc(err.message) + '</p>' +
+        '<button class="btn btn-primary vote-go" type="button" data-vote="close">Retour à la carte</button>');
+    });
+  }
+  function renderVote() {
+    var d = vote.data, mine = {};
+    d.mine.forEach(function (rid) { mine[rid] = 1; });
+    var rows = d.ids.map(function (rid) { return BY_ID[rid]; }).filter(Boolean);
+    var count = function (r) { return (d.votes[r.id] || []).length; };
+    rows.sort(function (a, b) { return count(b) - count(a); });
+    var top = rows.length && count(rows[0]) ? count(rows[0]) : 0;
+    var focus = document.activeElement && document.activeElement.id === 'voterName2';
+    var nameVal = $('voterName2') ? $('voterName2').value : myName();
+    showVoteBox(
+      '<p class="vote-kicker">Vote entre amis</p>' +
+      '<h2 id="voteTitle">' + esc(d.title) + '</h2>' +
+      '<p class="vote-lead">' + (d.voters ? plural(d.voters, 'personne a voté', 'personnes ont voté') + '.' : 'Personne n’a encore voté. À vous&nbsp;!') +
+      ' Touchez 👍 sur tous ceux qui vous tentent.</p>' +
+      '<label class="vote-field vote-field-row">Votre prénom<input id="voterName2" maxlength="20" autocomplete="given-name" value="' + esc(nameVal) + '" placeholder="ex. Léa"></label>' +
+      '<ul class="vote-list">' + rows.map(function (r) {
+        var n = count(r), names = (d.votes[r.id] || []).filter(Boolean);
+        var win = top && n === top;
+        return '<li class="v-item' + (win ? ' is-top' : '') + '">' +
+          '<div class="v-row" role="button" tabindex="0" data-goto-vote="' + r.id + '">' + miniRow(r, '') + '</div>' +
+          (win ? '<span class="v-crown">🏆 En tête</span>' : '') +
+          '<div class="v-votes"><span class="v-names">' + (names.length ? esc(names.join(', ')) + (names.length < n ? ' +' + (n - names.length) : '') : (n ? plural(n, 'vote', 'votes') : '')) + '</span>' +
+          '<button class="v-up" type="button" data-up="' + r.id + '" aria-pressed="' + !!mine[r.id] + '" aria-label="' + (mine[r.id] ? 'Retirer mon vote pour ' : 'Voter pour ') + esc(r.name) + '">👍 <b>' + n + '</b></button></div></li>';
+      }).join('') + '</ul>' +
+      '<p class="ai-error" id="voteError" role="alert" hidden></p>' +
+      '<div class="vote-actions"><button class="btn btn-soft" type="button" data-vote="relink">Inviter des amis</button>' +
+      '<button class="btn btn-primary" type="button" data-vote="close">Fermer</button></div>');
+    if (focus) { var i = $('voterName2'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  }
+  function toggleUp(rid) {
+    if (vote.busy || !vote.data) return;
+    var on = vote.data.mine.indexOf(rid) === -1;
+    var name = ($('voterName2') && $('voterName2').value.trim()) || '';
+    saveName(name);
+    // On montre le vote tout de suite, le serveur confirme derrière.
+    var d = vote.data;
+    d.votes[rid] = d.votes[rid] || [];
+    if (on) { d.mine.push(rid); d.votes[rid].push(name); if (d.mine.length === 1) d.voters++; }
+    else { d.mine = d.mine.filter(function (x) { return x !== rid; }); var k = d.votes[rid].indexOf(name); d.votes[rid].splice(k >= 0 ? k : 0, 1); if (!d.mine.length) d.voters = Math.max(0, d.voters - 1); }
+    renderVote();
+    vote.busy = true;
+    api('/' + vote.id + '/vote', { rid: rid, voter: voterId(), name: name, on: on }).then(function (j) {
+      vote.busy = false; vote.data = j; renderVote();
+    }).catch(function (err) {
+      vote.busy = false; loadVote(false);
+      var e = $('voteError'); if (e) { e.textContent = err.message; e.hidden = false; }
+    });
+  }
+  function bindVote() {
+    $('btnVoteNew').addEventListener('click', openVoteCreate);
+    $('voteClose').addEventListener('click', closeVote);
+    $('voteBackdrop').addEventListener('click', closeVote);
+    $('voteBox').addEventListener('change', function (e) {
+      var p = e.target.closest('[data-pick]');
+      if (p) { if (p.checked) vote.picks[p.dataset.pick] = 1; else delete vote.picks[p.dataset.pick]; syncPickButton(); }
+      if (e.target.id === 'voterName2') saveName(e.target.value.trim());
+    });
+    $('voteBox').addEventListener('click', function (e) {
+      if (e.target.closest('#voteCreate')) { createVote(); return; }
+      var up = e.target.closest('[data-up]'); if (up) { toggleUp(up.dataset.up); return; }
+      var go = e.target.closest('[data-goto-vote]');
+      if (go) { var rid = go.dataset.gotoVote; closeVote(); openDetail(rid); return; }
+      var b = e.target.closest('[data-vote]'); if (!b) return;
+      var act = b.dataset.vote;
+      if (act === 'close') closeVote();
+      else if (act === 'copy') copyText($('voteLinkInput').value);
+      else if (act === 'open') openVote(b.dataset.id);
+      else if (act === 'share') navigator.share({ title: vote.shareTitle, text: vote.shareTitle + ' — votez pour votre resto préféré :', url: $('voteLinkInput').value }).catch(function () {});
+      else if (act === 'relink' && vote.data) showVoteShare(vote.data.id, vote.data.title);
+    });
+    $('voteBox').addEventListener('keydown', function (e) {
+      var go = e.target.closest && e.target.closest('[data-goto-vote]');
+      if (go && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go.click(); }
+    });
+  }
 
   function openAi(prefill, autorun) {
     aiFocusBack = document.activeElement;
@@ -1531,6 +2047,7 @@
         countryLabel: country ? Cuisines.COUNTRIES[country].label : '',
         cuisine: a[7], commune: commune, street: a[9], phone: a[10], web: a[11], hours: a[12],
         flags: a[13], price: a[14], priceKnown: a[15] === 1, guessed: a[16] === 1, _d: 0,
+        photo: a[17] || '', logo: a[18] >= 0 ? data.logos[a[18]] : '',
       };
       r.nname = norm(r.name);
       r.search = [r.nname, norm(Cuisines.tagsFr(r.cuisine)), norm(g.label), commune ? commune.norm : '', norm(r.countryLabel)].join(' | ');

@@ -6,5 +6,9 @@
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "ai": { "binding": "AI" },
+  // Les listes « On mange où ? » et leurs votes (base séparée de BWR).
+  "d1_databases": [
+    { "binding": "DB", "database_name": "tablee-votes", "database_id": "93eb355a-8517-4566-ba88-38a1c65cd3c1", "migrations_dir": "migrations" }
+  ],
   "workers_dev": true
 }

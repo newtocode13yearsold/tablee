@@ -7,6 +7,10 @@
   <meta name="description" content="Tous les restaurants des Hauts-de-France sur une carte : filtrez par type de cuisine, pays, prix, horaires, végétarien, terrasse… et trouvez votre table en quelques secondes.">
   <meta name="theme-color" content="#1d1b2f">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="Tablée">
+  <meta name="mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="lib/leaflet/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
@@ -34,6 +38,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg>
         <span>Près de moi</span>
       </button>
+      <button id="btnInstall" class="btn-ghost btn-install" type="button" title="Installer Tablée sur l’écran d’accueil" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M7.5 9.5 12 14l4.5-4.5M5 20h14"/></svg>
+        <span>Installer</span>
+      </button>
       <button id="btnFavs" class="btn-ghost" type="button" aria-pressed="false" title="Mes favoris">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg>
         <span>Favoris</span><em id="favCount" class="pill-count" hidden>0</em>
@@ -45,6 +53,10 @@
     <button class="chip chip-ai" id="btnAi" type="button" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg>
       Décrire mon envie
+    </button>
+    <button class="chip chip-tonight" id="btnTonight" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></svg>
+      <span id="tonightLabel">Ce soir près de moi</span>
     </button>
     <button class="chip chip-filters" id="btnFilters" type="button" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
@@ -87,6 +99,11 @@
       </div>
       <div class="ai-summary" id="aiSummary" hidden></div>
       <div class="active-filters" id="activeFilters"></div>
+      <div class="vote-cta" id="voteCta" hidden>
+        <span class="vote-cta-ic" aria-hidden="true">🗳️</span>
+        <p><b>Vous hésitez&nbsp;?</b> Envoyez vos favoris à vos amis, chacun vote pour ses préférés.</p>
+        <button class="btn btn-primary btn-s" type="button" id="btnVoteNew">Organiser un vote</button>
+      </div>
       <ol class="results" id="results" aria-label="Liste des restaurants"></ol>
       <div class="empty" id="empty" hidden>
         <div class="empty-art" aria-hidden="true">🍽️</div>
@@ -160,6 +177,26 @@
       <button class="btn btn-primary ai-go" id="aiGo" type="submit"><span>Trouver mes restaurants</span></button>
       <p class="ai-note">L’IA traduit votre phrase en filtres&nbsp;; vous pouvez ensuite les modifier un par un.</p>
     </form>
+  </section>
+  <div class="ai-backdrop" id="surpriseBackdrop" hidden></div>
+  <section class="surprise" id="surpriseBox" role="dialog" aria-modal="true" aria-labelledby="surpriseTitle" hidden>
+    <button class="icon-btn ai-close" id="surpriseClose" type="button" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <h2 id="surpriseTitle">Et pourquoi pas…</h2>
+    <p class="surprise-pool" id="surprisePool"></p>
+    <div class="flip" id="flip"><div class="flip-inner" id="flipInner">
+      <div class="flip-face flip-back" aria-hidden="true"><span>?</span></div>
+      <div class="flip-face flip-front" id="flipFront"></div>
+    </div></div>
+    <div class="surprise-actions">
+      <button class="btn btn-soft" type="button" id="surpriseAgain">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>Un autre</button>
+      <button class="btn btn-primary" type="button" id="surpriseGo">J’y vais&nbsp;!</button>
+    </div>
+  </section>
+  <div class="ai-backdrop" id="voteBackdrop" hidden></div>
+  <section class="vote-box" id="voteBox" role="dialog" aria-modal="true" aria-labelledby="voteTitle" hidden>
+    <button class="icon-btn ai-close" id="voteClose" type="button" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <div id="voteBody"></div>
   </section>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 

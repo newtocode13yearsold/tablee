@@ -142,15 +142,15 @@ function parseJson(a) {
 }
 
 /** Compteur approximatif par IP, sans base de données (cache de Cloudflare). */
-async function tooMany(request) {
+async function tooMany(request, scope = 'rl', max = PER_IP) {
   if (typeof caches === 'undefined') return false;
   try {
     const ip = request.headers.get('CF-Connecting-IP') || 'x';
     const slot = Math.floor(Date.now() / 1000 / WINDOW_S);
-    const key = new Request(`https://tablee-ai.internal/rl/${encodeURIComponent(ip)}/${slot}`);
+    const key = new Request(`https://tablee-ai.internal/${scope}/${encodeURIComponent(ip)}/${slot}`);
     const hit = await caches.default.match(key);
     const n = hit ? Number(await hit.text()) || 0 : 0;
-    if (n >= PER_IP) return true;
+    if (n >= max) return true;
     await caches.default.put(key, new Response(String(n + 1), { headers: { 'Cache-Control': `max-age=${WINDOW_S}` } }));
     return false;
   } catch { return false; }
@@ -160,7 +160,7 @@ function cors(request) {
   const o = request.headers.get('Origin') || '';
   return {
     'Access-Control-Allow-Origin': ALLOWED.includes(o) ? o : ALLOWED[0],
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -175,6 +175,7 @@ export default {
     });
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+    if (url.pathname.startsWith('/list')) return votes(request, env, url, json);
     if (url.pathname !== '/parse' || request.method !== 'POST') return json({ error: 'Introuvable' }, 404);
 
     let body;
@@ -208,3 +209,84 @@ export default {
     }
   },
 };
+
+/* ---------- « On mange où ? » : une liste de restos à départager entre amis ----------
+ * POST /list            {ids, title}         → {id}
+ * GET  /list/:id?voter= → {title, ids, votes:{rid:[noms]}, mine:[rid]}
+ * POST /list/:id/vote   {rid, voter, name, on} → même réponse que GET
+ * Pas de compte : chaque navigateur tire un numéro au hasard (voter). Les listes s'effacent après 60 jours. */
+const RID = /^[nwr]\d{1,12}$/;
+const LIST_ID = /^[A-Za-z0-9]{8}$/;
+const VOTER = /^[A-Za-z0-9]{12,40}$/;
+const KEEP_DAYS = 60;
+const ALPHABET = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function newListId() {
+  const b = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(b, (x) => ALPHABET[x % ALPHABET.length]).join('');
+}
+async function listState(env, id, voter) {
+  const row = await env.DB.prepare('SELECT title, ids, created FROM lists WHERE id = ?').bind(id).first();
+  if (!row || row.created < Date.now() / 1000 - KEEP_DAYS * 86400) return null;
+  const { results } = await env.DB.prepare('SELECT rid, voter, name FROM votes WHERE list = ? ORDER BY rowid').bind(id).all();
+  const votes = {}, mine = [];
+  for (const v of results) {
+    (votes[v.rid] = votes[v.rid] || []).push(v.name || '');
+    if (voter && v.voter === voter) mine.push(v.rid);
+  }
+  const voters = new Set(results.map((v) => v.voter)).size;
+  return { id, title: row.title, ids: JSON.parse(row.ids), votes, mine, voters };
+}
+
+async function votes(request, env, url, json) {
+  if (!env.DB) return json({ error: 'Votes indisponibles' }, 503);
+  const parts = url.pathname.split('/').filter(Boolean); // ['list', id?, 'vote'?]
+  try {
+    if (parts.length === 1 && request.method === 'POST') {
+      if (await tooMany(request, 'list', 10)) return json({ error: 'Trop de listes d’un coup : réessayez dans quelques minutes.' }, 429);
+      let body; try { body = await request.json(); } catch { return json({ error: 'Demande illisible' }, 400); }
+      const ids = Array.isArray(body && body.ids) ? [...new Set(body.ids.filter((x) => typeof x === 'string' && RID.test(x)))].slice(0, 12) : [];
+      if (ids.length < 2) return json({ error: 'Choisissez au moins 2 restaurants.' }, 400);
+      const title = str(body.title, 60) || 'On mange où ?';
+      const id = newListId();
+      const now = Math.floor(Date.now() / 1000);
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO lists (id, title, ids, created) VALUES (?, ?, ?, ?)').bind(id, title, JSON.stringify(ids), now),
+        // Ménage : les vieilles listes et leurs votes partent.
+        env.DB.prepare('DELETE FROM votes WHERE list IN (SELECT id FROM lists WHERE created < ?)').bind(now - KEEP_DAYS * 86400),
+        env.DB.prepare('DELETE FROM lists WHERE created < ?').bind(now - KEEP_DAYS * 86400),
+      ]);
+      return json({ id });
+    }
+    const id = parts[1];
+    if (!LIST_ID.test(id || '')) return json({ error: 'Liste introuvable' }, 404);
+    if (parts.length === 2 && request.method === 'GET') {
+      const voter = url.searchParams.get('voter') || '';
+      const st = await listState(env, id, VOTER.test(voter) ? voter : '');
+      return st ? json(st) : json({ error: 'Cette liste n’existe plus.' }, 404);
+    }
+    if (parts.length === 3 && parts[2] === 'vote' && request.method === 'POST') {
+      if (await tooMany(request, 'vote', 120)) return json({ error: 'Doucement ! Réessayez dans une minute.' }, 429);
+      let body; try { body = await request.json(); } catch { return json({ error: 'Demande illisible' }, 400); }
+      const voter = str(body && body.voter, 40), rid = str(body && body.rid, 14);
+      if (!VOTER.test(voter) || !RID.test(rid)) return json({ error: 'Vote illisible' }, 400);
+      const st = await listState(env, id, voter);
+      if (!st) return json({ error: 'Cette liste n’existe plus.' }, 404);
+      if (!st.ids.includes(rid)) return json({ error: 'Ce resto n’est pas dans la liste.' }, 400);
+      const name = str(body.name, 20);
+      if (body.on) {
+        await env.DB.batch([
+          env.DB.prepare('INSERT OR IGNORE INTO votes (list, rid, voter, name) VALUES (?, ?, ?, ?)').bind(id, rid, voter, name),
+          env.DB.prepare('UPDATE votes SET name = ? WHERE list = ? AND voter = ?').bind(name, id, voter),
+        ]);
+      } else {
+        await env.DB.prepare('DELETE FROM votes WHERE list = ? AND rid = ? AND voter = ?').bind(id, rid, voter).run();
+      }
+      return json(await listState(env, id, voter));
+    }
+    return json({ error: 'Introuvable' }, 404);
+  } catch (e) {
+    console.log('votes', e && e.message);
+    return json({ error: 'Les votes sont indisponibles pour le moment.' }, 502);
+  }
+}

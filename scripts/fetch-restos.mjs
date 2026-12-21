@@ -134,6 +134,22 @@ console.log('OpenStreetMap :', osm.elements.length, 'éléments');
 const yes = (v) => !!v && /^(yes|only|limited|designated|true|wlan|recommended|required)/i.test(v);
 const only = (v) => /^only/i.test(v || '');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+// Photo du resto quand OSM en donne une : Wikimedia Commons, Panoramax ou une image directe.
+// Rangée en texte court : « c:Fichier.jpg », « p:identifiant », « u:https://… ».
+function photo(t) {
+  const commons = (v) => {
+    const m = /^(?:File|Fichier):(.+\.(?:jpe?g|png|webp))$/i.exec((v || '').trim());
+    return m ? 'c:' + m[1].trim() : '';
+  };
+  let p = commons(t.wikimedia_commons) || commons(t.image);
+  if (!p && t.panoramax) {
+    const id = t.panoramax.split(';')[0].trim();
+    if (/^[0-9a-f-]{36}$/i.test(id)) p = 'p:' + id;
+  }
+  if (!p && /^https:\/\/[^\s;]+\.(jpe?g|png|webp)$/i.test((t.image || '').trim())) p = 'u:' + t.image.trim();
+  return p;
+}
+
 function website(t) {
   let w = t.website || t['contact:website'] || t.url || '';
   w = w.split(';')[0].trim();
@@ -210,6 +226,8 @@ for (const el of osm.elements) {
     Cuisines.estimatePrice(r, genre),           // 14 prix (1-3)
     r.priceTag ? 1 : 0,                         // 15 prix donné par OSM (1) ou estimé (0)
     cls.guessed ? 1 : 0,                        // 16 genre deviné d'après le nom
+    photo(t),                                   // 17 photo ("" si aucune)
+    t['brand:wikidata'] || '',                  // 18 marque (remplacé plus bas par l'index du logo)
   ]);
 }
 console.log(`gardés ${rows.length} · sans nom ${noName} · hors région ${outside} · doublons ${dupes}`);
@@ -223,6 +241,31 @@ keep.forEach((k, i) => { newIndex[i] = k ? n++ : -1; });
 rows.forEach((r) => { r[8] = newIndex[r[8]]; });
 const communeRows = communes.filter((c, i) => keep[i]).map((c) => [c.name, c.code, c.cp, +c.lat.toFixed(4), +c.lon.toFixed(4), c.pop, used.get(communes.indexOf(c)) || 0]);
 
+// Logos des chaînes : Wikidata donne le logo (propriété P154) de chaque marque.
+const brandIds = [...new Set(rows.map((r) => r[18]).filter((q) => /^Q\d+$/.test(q)))];
+const brandLogo = await cached('brand-logos.json', async () => {
+  const out = {};
+  for (let i = 0; i < brandIds.length; i += 50) {
+    const ids = brandIds.slice(i, i + 50).join('|');
+    const j = await getJson('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims&ids=' + ids);
+    for (const [q, ent] of Object.entries(j.entities || {})) {
+      const c = ent.claims && ent.claims.P154 && ent.claims.P154[0];
+      const v = c && c.mainsnak && c.mainsnak.datavalue && c.mainsnak.datavalue.value;
+      if (v) out[q] = v;
+    }
+    await sleep(500);
+  }
+  return out;
+});
+const logos = [], logoIndex = new Map();
+rows.forEach((r) => {
+  const file = brandLogo[r[18]];
+  if (!file) { r[18] = -1; return; }
+  if (!logoIndex.has(file)) { logoIndex.set(file, logos.length); logos.push(file); }
+  r[18] = logoIndex.get(file);
+});
+console.log('photos', rows.filter((r) => r[17]).length, '· logos', rows.filter((r) => r[18] >= 0).length, '(' + logos.length + ' marques)');
+
 rows.sort((a, b) => a[1].localeCompare(b[1], 'fr'));
 await mkdir(join(ROOT, 'data'), { recursive: true });
 await writeFile(join(ROOT, 'data', 'restos.json'), JSON.stringify({
@@ -231,6 +274,7 @@ await writeFile(join(ROOT, 'data', 'restos.json'), JSON.stringify({
   area: 'Hauts-de-France',
   flags: FLAGS,
   communes: communeRows,
+  logos,
   rows,
 }));
 
