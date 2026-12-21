@@ -176,6 +176,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
     if (url.pathname.startsWith('/list')) return votes(request, env, url, json);
+    if (url.pathname.startsWith('/google')) return google(request, env, url, json);
     if (url.pathname !== '/parse' || request.method !== 'POST') return json({ error: 'Introuvable' }, 404);
 
     let body;
@@ -288,5 +289,83 @@ async function votes(request, env, url, json) {
   } catch (e) {
     console.log('votes', e && e.message);
     return json({ error: 'Les votes sont indisponibles pour le moment.' }, 502);
+  }
+}
+
+/* ---------- Note et avis Google ----------
+ * GET /google/status            → {on}
+ * GET /google/:rid?name=&lat=&lon= → {rating, count, reviews[], url} ou {none:true}
+ * La clé Google reste ici (secret GOOGLE_PLACES_KEY), jamais dans la page.
+ * Les avis ne sont JAMAIS gardés (règle de Google) : on redemande à chaque fois.
+ * On garde seulement l'identifiant Google du resto, ce que Google autorise.
+ * GOOGLE_DAILY (défaut 30) plafonne les appels payants par jour : 30 × 31 < 1 000 gratuits/mois. */
+const PLACES = 'https://places.googleapis.com/v1/';
+function today() { return new Date().toISOString().slice(0, 10); }
+
+async function findPlace(env, name, lat, lon) {
+  // Recherche « identifiants seulement » : gratuite chez Google. On cherche le nom
+  // dans un petit carré de ~300 m autour du resto, pour ne pas tomber sur un homonyme.
+  const d = 0.0015, dl = 0.0022;
+  const res = await fetch(PLACES + 'places:searchText', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': env.GOOGLE_PLACES_KEY, 'X-Goog-FieldMask': 'places.id' },
+    body: JSON.stringify({
+      textQuery: name, languageCode: 'fr', regionCode: 'FR', pageSize: 1,
+      locationRestriction: { rectangle: { low: { latitude: lat - d, longitude: lon - dl }, high: { latitude: lat + d, longitude: lon + dl } } },
+    }),
+  });
+  if (!res.ok) throw new Error('search ' + res.status);
+  const j = await res.json();
+  return (j.places && j.places[0] && j.places[0].id) || '';
+}
+
+async function google(request, env, url, json) {
+  const on = !!(env.GOOGLE_PLACES_KEY && env.DB);
+  if (url.pathname === '/google/status') return json({ on });
+  if (!on) return json({ error: 'Les avis Google ne sont pas encore branchés.' }, 503);
+  if (request.method !== 'GET') return json({ error: 'Introuvable' }, 404);
+  const rid = url.pathname.split('/')[2] || '';
+  const name = str(url.searchParams.get('name'), 80);
+  const lat = Number(url.searchParams.get('lat')), lon = Number(url.searchParams.get('lon'));
+  // Hauts-de-France et un peu autour, rien d'autre.
+  if (!RID.test(rid) || name.length < 2 || !(lat > 48.7 && lat < 51.2 && lon > 1.2 && lon < 4.4)) return json({ error: 'Demande illisible' }, 400);
+  if (await tooMany(request, 'google', 20)) return json({ error: 'Doucement ! Réessayez dans quelques minutes.' }, 429);
+  try {
+    let row = await env.DB.prepare('SELECT place, checked FROM gplace WHERE rid = ?').bind(rid).first();
+    // Un resto pas trouvé est recherché de nouveau après 30 jours (il a peut-être été ajouté).
+    if (!row || (!row.place && row.checked < Date.now() / 1000 - 30 * 86400)) {
+      const place = await findPlace(env, name, lat, lon);
+      row = { place };
+      await env.DB.prepare('INSERT OR REPLACE INTO gplace (rid, place, checked) VALUES (?, ?, ?)').bind(rid, place, Math.floor(Date.now() / 1000)).run();
+    }
+    if (!row.place) return json({ none: true });
+
+    // La partie payante : on compte, et on s'arrête au plafond du jour.
+    const max = Number(env.GOOGLE_DAILY) || 30, day = today();
+    const used = await env.DB.prepare('INSERT INTO gusage (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1 RETURNING n').bind(day).first();
+    if (used && used.n > max) return json({ error: 'Les avis Google ont été très demandés aujourd’hui. Revenez demain !', limit: true }, 429);
+
+    const res = await fetch(PLACES + 'places/' + encodeURIComponent(row.place) + '?languageCode=fr', {
+      headers: { 'X-Goog-Api-Key': env.GOOGLE_PLACES_KEY, 'X-Goog-FieldMask': 'rating,userRatingCount,reviews,googleMapsUri' },
+    });
+    if (res.status === 404) {
+      await env.DB.prepare('DELETE FROM gplace WHERE rid = ?').bind(rid).run();
+      return json({ none: true });
+    }
+    if (!res.ok) throw new Error('details ' + res.status);
+    const p = await res.json();
+    const reviews = (p.reviews || []).slice(0, 5).map((r) => ({
+      stars: r.rating || 0,
+      text: str((r.text && r.text.text) || (r.originalText && r.originalText.text) || '', 1200),
+      when: str(r.relativePublishTimeDescription, 40),
+      author: str(r.authorAttribution && r.authorAttribution.displayName, 60) || 'Un visiteur',
+      authorUrl: (r.authorAttribution && r.authorAttribution.uri) || '',
+      photo: (r.authorAttribution && r.authorAttribution.photoUri) || '',
+      url: r.googleMapsUri || '',
+    }));
+    return json({ rating: p.rating || 0, count: p.userRatingCount || 0, url: p.googleMapsUri || '', reviews });
+  } catch (e) {
+    console.log('google', e && e.message);
+    return json({ error: 'Les avis Google ne répondent pas pour le moment.' }, 502);
   }
 }

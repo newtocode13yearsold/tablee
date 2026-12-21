@@ -74,3 +74,24 @@ Sans résultat, la page propose la ou les conditions à retirer, avec le nombre 
   base Cloudflare D1 `tablee-votes` (tables dans `ai/migrations/`) :
   `POST /list`, `GET /list/:id?voter=`, `POST /list/:id/vote`.
   Nouvelle table : `npx wrangler d1 migrations apply tablee-votes --remote`.
+
+## Avis Google
+
+Sur la fiche d'un resto, le bouton « Voir la note et les avis Google » montre la note, le nombre
+d'avis et 5 avis. La page demande au serveur `ai/` (`GET /google/:id`), qui demande à Google
+(Places API « New ») avec la clé secrète `GOOGLE_PLACES_KEY` : la clé n'est jamais dans la page.
+
+- Règles de Google respectées : les avis ne sont jamais gardés (redemandés à chaque fois), seul
+  l'identifiant Google du resto est gardé (table `gplace`), le crédit « Avis fournis par Google »
+  et le lien Google Maps sont affichés.
+- Coût : trouver le resto chez Google est gratuit ; afficher les avis coûte un appel « Enterprise +
+  Atmosphere » (1 000 gratuits par mois). Le serveur s'arrête à `GOOGLE_DAILY` appels par jour
+  (30 par défaut, soit ~930 par mois) : on ne dépasse jamais la part gratuite.
+- Sans clé, la section est cachée.
+
+Brancher la clé (à faire une fois) :
+1. console.cloud.google.com → créer un projet → activer **Places API (New)**.
+2. Google demande un compte de facturation (carte) même pour la part gratuite.
+3. Identifiants → Créer une clé API → la limiter à « Places API (New) ».
+4. Quotas de Places API (New) → mettre un plafond par jour pour être sûr de ne rien payer.
+5. `cd ai` puis `npx wrangler secret put GOOGLE_PLACES_KEY` et coller la clé.

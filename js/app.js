@@ -645,6 +645,59 @@
     });
   }
 
+  /* ---------- Note et avis Google ----------
+   * Rien n'est chargé tant qu'on ne touche pas le bouton : chaque ouverture coûte un
+   * appel chez Google (1 000 gratuits par mois). Le serveur (ai/src/index.js) garde la clé. */
+  function googleUrl() { return AI_URL.replace(/\/parse$/, '/google'); }
+  var googleOn = false;
+  function checkGoogle() {
+    fetch(googleUrl() + '/status').then(function (r) { return r.json(); }).then(function (j) {
+      googleOn = !!j.on;
+      var sec = $('googleSec'); if (sec) sec.hidden = !googleOn;
+    }).catch(function () {});
+  }
+  var GOOGLE_G = '<svg class="g-logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.5 12.3c0-.8-.1-1.5-.2-2.2H12v4.2h5.9a5 5 0 0 1-2.2 3.3v2.7h3.5c2.1-1.9 3.3-4.7 3.3-8Z"/><path fill="#34A853" d="M12 23c3 0 5.5-1 7.2-2.7l-3.5-2.7c-1 .7-2.2 1.1-3.7 1.1-2.9 0-5.3-1.9-6.2-4.5H2.2v2.8A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.8 14.2a6.6 6.6 0 0 1 0-4.3V7.1H2.2a11 11 0 0 0 0 9.9l3.6-2.8Z"/><path fill="#EA4335" d="M12 5.4c1.6 0 3.1.6 4.2 1.7l3.2-3.2A11 11 0 0 0 2.2 7.1l3.6 2.8C6.7 7.3 9.1 5.4 12 5.4Z"/></svg>';
+  function googleIdleHtml() {
+    return '<h4>Avis Google</h4><button class="btn btn-soft g-load" type="button" data-google="load">' + GOOGLE_G + 'Voir la note et les avis Google</button>';
+  }
+  function starsHtml(n) {
+    var full = Math.round(n * 2) / 2, out = '';
+    for (var i = 1; i <= 5; i++) out += '<span class="g-star' + (full >= i ? ' on' : full >= i - 0.5 ? ' half' : '') + '">★</span>';
+    return '<span class="g-stars" aria-label="' + String(n).replace('.', ',') + ' sur 5">' + out + '</span>';
+  }
+  function loadGoogle(r) {
+    var sec = $('googleSec'); if (!sec) return;
+    sec.innerHTML = '<h4>Avis Google</h4><div class="vote-loading g-wait" aria-hidden="true"></div><p class="sr-only" role="status">Chargement des avis…</p>';
+    var q = '?name=' + encodeURIComponent(r.name) + '&lat=' + r.lat + '&lon=' + r.lon;
+    fetch(googleUrl() + '/' + r.id + q).then(function (res) {
+      return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || 'Les avis Google ne répondent pas.'); return j; });
+    }).then(function (j) {
+      if (activeId !== r.id || !$('googleSec')) return;
+      var gq = encodeURIComponent(r.name + ' ' + (r.commune ? r.commune.name : ''));
+      if (j.none || !j.count) {
+        $('googleSec').innerHTML = '<h4>Avis Google</h4><p class="d-note">Google n’a pas encore d’avis sur ce restaurant. ' +
+          '<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + gq + '">Chercher sur Google Maps</a></p>';
+        return;
+      }
+      $('googleSec').innerHTML = '<h4>Avis Google</h4>' +
+        '<div class="g-head"><span class="g-note">' + j.rating.toFixed(1).replace('.', ',') + '</span><div>' + starsHtml(j.rating) +
+        '<span class="g-count">' + plural(j.count, 'avis', 'avis') + ' sur Google</span></div></div>' +
+        '<ul class="g-reviews">' + j.reviews.map(function (v) {
+          var who = v.authorUrl ? '<a target="_blank" rel="noopener" href="' + esc(v.authorUrl) + '">' + esc(v.author) + '</a>' : esc(v.author);
+          return '<li class="g-review"><div class="g-who">' +
+            (v.photo ? '<img src="' + esc(v.photo) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="g-ava" aria-hidden="true">' + esc(v.author.charAt(0)) + '</span>') +
+            '<div><b>' + who + '</b><span>' + starsHtml(v.stars) + ' ' + esc(v.when) + '</span></div></div>' +
+            (v.text ? '<p class="g-text' + (v.text.length > 220 ? ' is-clamped' : '') + '">' + esc(v.text) + '</p>' + (v.text.length > 220 ? '<button class="g-more" type="button" data-gmore>Lire la suite</button>' : '') : '') +
+            '</li>';
+        }).join('') + '</ul>' +
+        '<p class="g-foot">' + GOOGLE_G + '<span>Avis fournis par Google</span>' +
+        (j.url ? '<a target="_blank" rel="noopener" href="' + esc(j.url) + '">Tous les avis sur Google Maps</a>' : '') + '</p>';
+    }).catch(function (err) {
+      if (activeId !== r.id || !$('googleSec')) return;
+      $('googleSec').innerHTML = googleIdleHtml() + '<p class="ai-error">' + esc(err.message) + '</p>';
+    });
+  }
+
   function openDetail(id, opts) {
     var r = BY_ID[id];
     if (!r) return;
@@ -697,6 +750,7 @@
         (r.web ? '<div class="d-row"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg><a target="_blank" rel="noopener" href="' + esc(r.web) + '">' + esc(r.web.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')) + '</a></div>' : '') +
         '<div class="d-row"><svg viewBox="0 0 24 24"><path d="m12 3 2.6 5.6 6 .7-4.5 4.1 1.2 6-5.3-3-5.3 3 1.2-6L3.4 9.3l6-.7Z"/></svg><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + gq + '">Voir les avis sur Google</a></div>' +
       '</div>' +
+      '<div class="d-sec d-google" id="googleSec"' + (googleOn ? '' : ' hidden') + '>' + googleIdleHtml() + '</div>' +
       '<div class="d-sec"><h4>Horaires</h4>' + (r.hours ? hoursTable(r) : '<p class="d-note">On ne connaît pas encore ses horaires. Pensez à appeler avant de vous déplacer.</p>') + '</div>' +
       (cuisineFr ? '<div class="d-sec"><h4>Cuisine</h4><p class="d-note" style="color:var(--ink-2);font-size:14px">' + esc(cuisineFr.charAt(0).toUpperCase() + cuisineFr.slice(1)) + '</p></div>' :
         (r.guessed ? '<div class="d-sec"><h4>Cuisine</h4><p class="d-note">Type deviné d’après le nom du restaurant.</p></div>' : '')) +
@@ -1444,6 +1498,7 @@
   /* ---------- événements ---------- */
   function bind() {
     bindVote();
+    checkGoogle();
     bindInstall();
     var q = $('q'), sgTimer;
     q.addEventListener('input', function () { clearTimeout(sgTimer); sgTimer = setTimeout(suggest, 90); });
@@ -1523,6 +1578,9 @@
       var r = BY_ID[activeId];
       var nav = e.target.closest('[data-nav]');
       if (nav) { try { localStorage.setItem(NAV_KEY, nav.dataset.nav); } catch (err) {} return; }
+      if (e.target.closest('[data-google="load"]') && r) { loadGoogle(r); return; }
+      var more = e.target.closest('[data-gmore]');
+      if (more) { var t = more.previousElementSibling; t.classList.remove('is-clamped'); more.remove(); return; }
       var rp = e.target.closest('[data-report]');
       if (rp && r) { if (rp.dataset.report === 'cancel') reportState.reason = ''; renderReport(r, rp.dataset.report === 'open'); return; }
       var rs = e.target.closest('[data-reason]');
