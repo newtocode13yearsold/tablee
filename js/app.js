@@ -796,7 +796,7 @@
   }
   function resetFilters() {
     F = defaultFilters();
-    aiState = null;
+    aiState = null; pickOther = false; townQuery = '';
     $('q').value = ''; $('qClear').hidden = true;
     applyFilters();
   }
@@ -823,7 +823,9 @@
     });
     return c;
   }
-  var showAllCountries = false;
+  /* Le tiroir pose 4 questions simples — Quoi ? Quand ? Combien ? Où ? — et range
+   * tout le reste (régimes, services, chaînes…) dans « Plus d'options », replié. */
+  var showAllCuisines = false, showMore = false, townQuery = '', genreOrder = null;
   function opt(attrs, inner, pressed, zero, extraCls) {
     return '<button type="button" class="opt' + (extraCls ? ' ' + extraCls : '') + (zero && !pressed ? ' is-zero' : '') + '" aria-pressed="' + !!pressed + '" ' + attrs + '>' + inner + '</button>';
   }
@@ -831,10 +833,64 @@
     return '<label class="switch-row"><span><b>' + title + '</b>' + (help ? '<small>' + help + '</small>' : '') + '</span>' +
       '<span class="switch"><input type="checkbox" data-sw="' + id + '"' + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '><i></i></span></label>';
   }
+  function qHead(num, title, sub, clearKey, active) {
+    return '<div class="q-head"><span class="q-num" aria-hidden="true">' + num + '</span><div><h3>' + title + '</h3>' +
+      (sub ? '<p class="f-help">' + sub + '</p>' : '') + '</div>' +
+      (active ? '<button type="button" class="q-clear" data-qclear="' + clearKey + '">Effacer</button>' : '') + '</div>';
+  }
+
+  // « Quand ? » : des moments tout prêts.
+  var MOMENTS = [
+    { id: 'any', label: 'Peu importe' },
+    { id: 'now', label: 'Maintenant' },
+    { id: 'lunch', label: 'Ce midi', day: 0, min: 12 * 60 + 30 },
+    { id: 'dinner', label: 'Ce soir', day: 0, min: 20 * 60 },
+    { id: 'tlunch', label: 'Demain midi', day: 1, min: 12 * 60 + 30 },
+    { id: 'tdinner', label: 'Demain soir', day: 1, min: 20 * 60 },
+    { id: 'other', label: 'Autre…' },
+  ];
+  var pickOther = false;
+  function currentMoment() {
+    if (!F.open) return pickOther ? 'other' : 'any';
+    if (F.open === 'now') return 'now';
+    for (var i = 0; i < MOMENTS.length; i++) {
+      var m = MOMENTS[i];
+      if (m.min != null && m.day === F.when.day && m.min === F.when.min && !pickOther) return m.id;
+    }
+    return 'other';
+  }
+  function setMoment(id) {
+    pickOther = id === 'other';
+    if (id === 'any') { F.open = ''; return; }
+    if (id === 'now') { F.open = 'now'; return; }
+    F.open = 'at';
+    var m = MOMENTS.filter(function (x) { return x.id === id; })[0];
+    if (m && m.min != null) { F.when = { day: m.day, min: m.min }; return; }
+    var n = new Date();
+    F.when = { day: 0, min: Math.min(23 * 60 + 30, Math.max(7 * 60, Math.ceil((n.getHours() * 60 + n.getMinutes() + 30) / 30) * 30)) };
+  }
+
+  var PRICES = [
+    { p: 1, label: 'Petit prix', sub: 'moins de 15 €' },
+    { p: 2, label: 'Moyen', sub: '15 à 30 €' },
+    { p: 3, label: 'Chic', sub: 'plus de 30 €' },
+  ];
+
+  function townMatches(q) {
+    q = norm(q);
+    if (q.length < 2) return [];
+    var out = COMMUNES.filter(function (c) { return c.n && c.norm.indexOf(q) === 0; });
+    if (out.length < 5) out = out.concat(COMMUNES.filter(function (c) { return c.n && c.norm.indexOf(q) > 0 && out.indexOf(c) < 0; }));
+    return out.sort(function (a, b) { return b.n - a.n; }).slice(0, 5);
+  }
+  function moreCount() {
+    return (F.kind !== 'all') + F.local + F.diets.size + F.services.size + F.withHours + F.withPhone + F.withWeb;
+  }
 
   function renderDrawer() {
     var body = $('drawerBody');
     var keep = body.scrollTop;
+    var focusTown = document.activeElement && document.activeElement.id === 'townInput';
     var gc = facetCounts('genre', function (r) { return r.g.id; });
     var cc = facetCounts('country', function (r) { return r.country || '_'; });
     var pc = facetCounts('price', function (r) { return r.price; });
@@ -842,37 +898,47 @@
     var dc = flagCounts('diets', DIETS);
     var sc = flagCounts('services', SERVICES);
     var withHours = ALL.filter(function (r) { return r.hours; }).length;
-
-    var countries = Cuisines.COUNTRY_IDS.map(function (id) { return { id: id, n: cc[id] || 0 }; })
-      .filter(function (c) { return c.n || F.countries.has(c.id); })
-      .sort(function (a, b) { return b.n - a.n; });
-    var cList = showAllCountries ? countries : countries.slice(0, 10);
-
     var h = '';
-    h += '<section class="f-sec"><h3>Type de cuisine</h3><p class="f-help">Choisissez-en un ou plusieurs.</p><div class="f-grid">' +
-      G.map(function (g) {
+
+    /* 1. Quoi ? */
+    // Ordre fixe (les plus courantes d'abord), pour que les cases ne bougent pas quand on clique.
+    if (!genreOrder) {
+      var tot = {};
+      ALL.forEach(function (r) { tot[r.g.id] = (tot[r.g.id] || 0) + 1; });
+      genreOrder = G.filter(function (g) { return g.id !== 'autre'; }).sort(function (a, b) { return (tot[b.id] || 0) - (tot[a.id] || 0); });
+    }
+    var genres = genreOrder;
+    var main = genres.slice(0, 8);
+    F.genres.forEach(function (id) { if (main.every(function (g) { return g.id !== id; })) main.push(Cuisines.BY_ID[id]); });
+    var rest = genres.filter(function (g) { return main.indexOf(g) < 0; });
+    if (F.countries.size) showAllCuisines = true;
+    h += '<section class="f-sec">' + qHead(1, 'Quoi&nbsp;?', 'Ce qui vous fait envie. Plusieurs choix possibles.', 'what', F.genres.size || F.countries.size) +
+      '<div class="tiles">' + main.map(function (g) {
         var n = gc[g.id] || 0;
-        return opt('data-genre="' + g.id + '" style="--gc:' + g.color + '"', '<span class="sw"></span><span class="e" aria-hidden="true">' + EMOJI[g.id] + '</span>' + esc(g.short) + ' <span class="n">' + nf(n) + '</span>', F.genres.has(g.id), !n, 'opt-genre');
-      }).join('') + '</div></section>';
-
-    h += '<section class="f-sec"><h3>Pays d’origine</h3><p class="f-help">D’après la cuisine indiquée par le restaurant.</p><div class="f-grid">' +
-      cList.map(function (c) {
-        return opt('data-country="' + c.id + '"', esc(Cuisines.COUNTRIES[c.id].label) + ' <span class="n">' + nf(c.n) + '</span>', F.countries.has(c.id), !c.n);
-      }).join('') + '</div>' +
-      (countries.length > 10 ? '<button class="f-more" type="button" id="moreCountries">' + (showAllCountries ? 'Voir moins' : 'Voir les ' + countries.length + ' pays') + '</button>' : '') + '</section>';
-
-    h += '<section class="f-sec"><h3>Prix</h3><p class="f-help">Estimé d’après le type de restaurant (OpenStreetMap donne rarement les prix).</p><div class="seg" role="group" aria-label="Prix">' +
-      [1, 2, 3].map(function (p) {
-        var lbl = ['Petit prix', 'Moyen', 'Chic'][p - 1];
-        return '<button type="button" data-price="' + p + '" aria-pressed="' + F.prices.has(p) + '" title="' + lbl + '">' + '€€€'.slice(0, p) + '<small>' + nf(pc[p] || 0) + '</small></button>';
-      }).join('') + '</div></section>';
-
-    h += '<section class="f-sec"><h3>Horaires</h3><p class="f-help">On connaît les horaires de ' + nf(withHours) + ' restaurants sur ' + nf(ALL.length) + '.</p>' +
-      '<div class="seg" role="group" aria-label="Ouverture">' +
-      [['', 'Tous'], ['now', 'Ouvert maintenant'], ['at', 'Autre moment']].map(function (o) {
-        return '<button type="button" data-open="' + o[0] + '" aria-pressed="' + (F.open === o[0]) + '">' + o[1] + '</button>';
+        return '<button type="button" class="tile' + (!n && !F.genres.has(g.id) ? ' is-zero' : '') + '" data-genre="' + g.id + '" aria-pressed="' + F.genres.has(g.id) + '" style="--gc:' + g.color + '">' +
+          '<span class="t-e" aria-hidden="true">' + EMOJI[g.id] + '</span><b>' + esc(g.short) + '</b><small>' + nf(n) + '</small></button>';
       }).join('') + '</div>';
-    if (F.open === 'at') {
+    if (showAllCuisines) {
+      var countries = Cuisines.COUNTRY_IDS.map(function (id) { return { id: id, n: cc[id] || 0 }; })
+        .filter(function (c) { return c.n || F.countries.has(c.id); })
+        .sort(function (a, b) { return b.n - a.n; });
+      h += '<p class="f-sub">Autres cuisines</p><div class="f-grid">' + rest.map(function (g) {
+        var n = gc[g.id] || 0;
+        return opt('data-genre="' + g.id + '" style="--gc:' + g.color + '"', '<span class="e" aria-hidden="true">' + EMOJI[g.id] + '</span>' + esc(g.short) + ' <span class="n">' + nf(n) + '</span>', F.genres.has(g.id), !n, 'opt-genre');
+      }).join('') + '</div>' +
+        '<p class="f-sub">Par pays</p><div class="f-grid">' + countries.map(function (c) {
+          return opt('data-country="' + c.id + '"', esc(Cuisines.COUNTRIES[c.id].label) + ' <span class="n">' + nf(c.n) + '</span>', F.countries.has(c.id), !c.n);
+        }).join('') + '</div>';
+    }
+    h += '<button class="f-more" type="button" id="moreCuisines">' + (showAllCuisines ? 'Moins de choix' : 'Toutes les cuisines et les pays') + '</button></section>';
+
+    /* 2. Quand ? */
+    var cur = currentMoment();
+    h += '<section class="f-sec">' + qHead(2, 'Quand&nbsp;?', 'Seuls les restos ouverts à ce moment-là restent.', 'when', !!F.open) +
+      '<div class="pills">' + MOMENTS.map(function (m) {
+        return '<button type="button" class="pill" data-moment="' + m.id + '" aria-pressed="' + (cur === m.id) + '">' + m.label + '</button>';
+      }).join('') + '</div>';
+    if (cur === 'other') {
       var dayOpts = '';
       for (var i = 0; i < 7; i++) {
         var d = new Date(); d.setDate(d.getDate() + i);
@@ -881,40 +947,78 @@
       }
       var timeOpts = '';
       for (var m = 7 * 60; m <= 23 * 60 + 30; m += 30) {
-        timeOpts += '<option value="' + m + '"' + (F.when.min === m ? ' selected' : '') + '>' + String(Math.floor(m / 60)).padStart(2, '0') + 'h' + String(m % 60).padStart(2, '0') + '</option>';
+        timeOpts += '<option value="' + m + '"' + (F.when.min === m ? ' selected' : '') + '>' + String(Math.floor(m / 60)).padStart(2, '0') + ' h ' + String(m % 60).padStart(2, '0') + '</option>';
       }
       h += '<div class="when-row"><select id="whenDay" aria-label="Jour">' + dayOpts + '</select><select id="whenTime" aria-label="Heure">' + timeOpts + '</select></div>';
     }
-    if (F.open) h += sw('unknownHours', 'Inclure les horaires inconnus', 'Ajoute les restos dont on ne connaît pas les horaires', F.unknownHours);
+    if (F.open) h += '<div class="q-note">' + sw('unknownHours', 'Montrer aussi les horaires inconnus', 'On ne connaît les horaires que de ' + nf(withHours) + ' restos sur ' + nf(ALL.length) + '.', F.unknownHours) + '</div>';
     h += '</section>';
 
-    h += '<section class="f-sec"><h3>Type d’endroit</h3><div class="seg" role="group" aria-label="Type d’endroit">' +
-      [['all', 'Tous', (kc.sit || 0) + (kc.fast || 0)], ['sit', 'À table', kc.sit || 0], ['fast', 'Rapide', kc.fast || 0]].map(function (o) {
-        return '<button type="button" data-kind="' + o[0] + '" aria-pressed="' + (F.kind === o[0]) + '">' + o[1] + '<small>' + nf(o[2]) + '</small></button>';
-      }).join('') + '</div><div style="margin-top:12px">' +
-      sw('local', 'Indépendants seulement', 'Cache les grandes chaînes (McDonald’s, Buffalo Grill…)', F.local) + '</div></section>';
+    /* 3. Combien ? */
+    h += '<section class="f-sec">' + qHead(3, 'Combien&nbsp;?', 'Prix par personne, estimé d’après le type de restaurant.', 'price', F.prices.size) +
+      '<div class="price-cards">' + PRICES.map(function (o) {
+        return '<button type="button" class="price-card" data-price="' + o.p + '" aria-pressed="' + F.prices.has(o.p) + '">' +
+          '<span class="pc-eur">' + '€€€'.slice(0, o.p) + '<i>' + '€€€'.slice(o.p) + '</i></span><b>' + o.label + '</b><small>' + o.sub + '</small><em>' + nf(pc[o.p] || 0) + ' restos</em></button>';
+      }).join('') + '</div></section>';
 
-    h += '<section class="f-sec"><h3>Régimes</h3><p class="f-help">Seulement quand le restaurant l’a indiqué.</p><div class="f-grid">' +
-      DIETS.map(function (o) { return opt('data-diet="' + o.id + '"', o.icon + ' ' + o.label + ' <span class="n">' + nf(dc[o.id]) + '</span>', F.diets.has(o.id), !dc[o.id]); }).join('') + '</div></section>';
+    /* 4. Où ? */
+    var where = F.commune >= 0 ? 'town' : F.origin ? 'around' : (F.dist && me) ? 'me' : 'all';
+    h += '<section class="f-sec">' + qHead(4, 'Où&nbsp;?', '', 'where', where !== 'all') +
+      '<div class="pills">' +
+      '<button type="button" class="pill" data-where="all" aria-pressed="' + (where === 'all') + '">Partout</button>' +
+      '<button type="button" class="pill" data-where="me" aria-pressed="' + (where === 'me') + '">📍 Près de moi</button>' +
+      '</div>';
+    if (where === 'town' || where === 'around') {
+      var place = where === 'town' ? COMMUNES[F.commune] : F.origin;
+      var label = where === 'town' ? place.name : F.origin.label;
+      h += '<div class="town-chosen"><span>📍 <b>' + esc(label) + '</b>' + (where === 'around' ? ' et ' + String(F.dist).replace('.', ',') + ' km autour' : '') + '</span>' +
+        '<button type="button" class="q-clear" data-qclear="where">Changer</button></div>' +
+        '<div class="pills pills-s">' + [0, 5, 10, 20].map(function (km) {
+          var on = km === 0 ? where === 'town' : (where === 'around' && F.dist === km);
+          return '<button type="button" class="pill" data-around="' + km + '" aria-pressed="' + on + '">' + (km ? '+ ' + km + ' km' : 'La ville seule') + '</button>';
+        }).join('') + '</div>';
+    } else {
+      var tm = townMatches(townQuery);
+      h += '<div class="town-search"><input id="townInput" type="search" autocomplete="off" placeholder="Ou tapez une ville : Lille, Amiens…" value="' + esc(townQuery) + '" aria-label="Ville">' +
+        (tm.length ? '<ul class="town-list">' + tm.map(function (c) {
+          return '<li><button type="button" data-town="' + COMMUNES.indexOf(c) + '"><b>' + esc(c.name) + '</b><small>' + (c.cp || '') + ' · ' + plural(c.n, 'resto', 'restos') + '</small></button></li>';
+        }).join('') + '</ul>' : '') + '</div>';
+    }
+    if (where === 'me') {
+      var di = Math.max(0, DIST_STEPS.indexOf(F.dist));
+      h += '<div class="range-row"><input type="range" id="distRange" min="0" max="' + (DIST_STEPS.length - 2) + '" step="1" value="' + di + '" aria-label="Distance maximale"><output id="distOut">' + String(F.dist).replace('.', ',') + ' km</output></div>';
+    }
+    h += '</section>';
 
-    h += '<section class="f-sec"><h3>Services</h3><div class="f-grid">' +
-      SERVICES.map(function (o) { return opt('data-service="' + o.id + '"', o.icon + ' ' + o.label + ' <span class="n">' + nf(sc[o.id]) + '</span>', F.services.has(o.id), !sc[o.id]); }).join('') + '</div></section>';
-
-    var di = Math.max(0, DIST_STEPS.indexOf(F.dist));
-    h += '<section class="f-sec"><h3>Distance</h3>' +
-      (me ? '<p class="f-help">Autour de votre position.</p><div class="range-row"><input type="range" id="distRange" min="0" max="' + (DIST_STEPS.length - 1) + '" step="1" value="' + (F.dist ? di : DIST_STEPS.length - 1) + '" aria-label="Distance maximale"><output id="distOut">' + (F.dist ? String(F.dist).replace('.', ',') + ' km' : 'Partout') + '</output></div>'
-        : '<p class="f-help">Activez votre position pour filtrer par distance.</p><button class="btn btn-soft" type="button" id="distLocate">📍 Utiliser ma position</button>') + '</section>';
-
-    h += '<section class="f-sec"><h3>Fiches complètes</h3>' +
-      sw('withHours', 'Avec horaires', '', F.withHours) +
-      sw('withPhone', 'Avec numéro de téléphone', '', F.withPhone) +
-      sw('withWeb', 'Avec site web', '', F.withWeb) + '</section>';
+    /* Plus d'options */
+    var mc = moreCount();
+    var open = showMore || mc > 0;
+    h += '<section class="f-sec f-more-sec"><button type="button" class="more-toggle" id="moreToggle" aria-expanded="' + open + '">' +
+      '<span>Plus d’options' + (mc ? ' <em class="pill-count">' + mc + '</em>' : '') + '<small>Terrasse, végétarien, halal, chaînes, accessibilité…</small></span><i aria-hidden="true">▾</i></button>';
+    if (open) {
+      h += '<p class="f-sub">Régimes <span>(seulement quand le restaurant l’a indiqué)</span></p><div class="f-grid">' +
+        DIETS.map(function (o) { return opt('data-diet="' + o.id + '"', o.icon + ' ' + o.label + ' <span class="n">' + nf(dc[o.id]) + '</span>', F.diets.has(o.id), !dc[o.id]); }).join('') + '</div>' +
+        '<p class="f-sub">Sur place</p><div class="f-grid">' +
+        SERVICES.map(function (o) { return opt('data-service="' + o.id + '"', o.icon + ' ' + o.label + ' <span class="n">' + nf(sc[o.id]) + '</span>', F.services.has(o.id), !sc[o.id]); }).join('') + '</div>' +
+        '<p class="f-sub">Type d’endroit</p><div class="seg" role="group" aria-label="Type d’endroit">' +
+        [['all', 'Tous', (kc.sit || 0) + (kc.fast || 0)], ['sit', 'À table', kc.sit || 0], ['fast', 'Rapide', kc.fast || 0]].map(function (o) {
+          return '<button type="button" data-kind="' + o[0] + '" aria-pressed="' + (F.kind === o[0]) + '">' + o[1] + '<small>' + nf(o[2]) + '</small></button>';
+        }).join('') + '</div><div class="f-switches">' +
+        sw('local', 'Pas de grandes chaînes', 'Cache McDonald’s, Buffalo Grill…', F.local) +
+        sw('withPhone', 'Avec un numéro de téléphone', 'Pour pouvoir réserver', F.withPhone) +
+        sw('withWeb', 'Avec un site web', '', F.withWeb) +
+        sw('withHours', 'Horaires connus seulement', '', F.withHours) + '</div>';
+    }
+    h += '</section>';
 
     body.innerHTML = h;
     body.scrollTop = keep;
-    $('btnApply').textContent = filtered.length ? 'Voir les ' + plural(filtered.length, 'restaurant', 'restaurants') : 'Aucun restaurant';
+    if (focusTown) { var ti = $('townInput'); if (ti) { ti.focus(); ti.setSelectionRange(ti.value.length, ti.value.length); } }
+    $('btnApply').textContent = filtered.length > 1 ? 'Voir les ' + nf(filtered.length) + ' restaurants' : filtered.length ? 'Voir le restaurant' : 'Aucun restaurant';
+    $('btnApply').disabled = !filtered.length;
   }
 
+  function flyToTown(c) { map.flyTo([c.lat, c.lon], 13, { duration: 0.6 }); }
   function onDrawerClick(e) {
     var b = e.target.closest('button');
     if (!b) return;
@@ -922,12 +1026,42 @@
     if (ds.genre) toggleSet(F.genres, ds.genre);
     else if (ds.country) toggleSet(F.countries, ds.country);
     else if (ds.price) toggleSet(F.prices, +ds.price);
-    else if ('open' in ds) { F.open = ds.open; if (F.open === 'at') { var n = new Date(); F.when.day = 0; F.when.min = Math.min(23 * 60 + 30, Math.max(7 * 60, Math.ceil((n.getHours() * 60 + n.getMinutes()) / 30) * 30)); } }
+    else if (ds.moment) setMoment(ds.moment);
     else if (ds.kind) F.kind = ds.kind;
     else if (ds.diet) toggleSet(F.diets, ds.diet);
     else if (ds.service) toggleSet(F.services, ds.service);
-    else if (b.id === 'moreCountries') { showAllCountries = !showAllCountries; renderDrawer(); return; }
-    else if (b.id === 'distLocate') { locate(); return; }
+    else if (ds.qclear) {
+      var k = ds.qclear;
+      if (k === 'what') { F.genres.clear(); F.countries.clear(); }
+      if (k === 'when') { F.open = ''; pickOther = false; }
+      if (k === 'price') F.prices.clear();
+      if (k === 'where') { F.commune = -1; F.origin = null; F.dist = 0; townQuery = ''; }
+    }
+    else if (ds.where === 'all') { F.commune = -1; F.origin = null; F.dist = 0; }
+    else if (ds.where === 'me') {
+      F.commune = -1; F.origin = null;
+      var go = function () { F.dist = 3; applyFilters(); map.flyToBounds(L.latLng(me.lat, me.lon).toBounds(6000), { duration: 0.6 }); };
+      if (me) go(); else locate(function (ok) { if (ok) { $('toast').hidden = true; go(); } });
+      return;
+    }
+    else if (ds.town != null) {
+      var c = COMMUNES[+ds.town];
+      F.commune = +ds.town; F.origin = null; F.dist = 0; townQuery = '';
+      applyFilters(); flyToTown(c); return;
+    }
+    else if (ds.around != null) {
+      var km = +ds.around, t = F.commune >= 0 ? COMMUNES[F.commune] : null;
+      var base = t ? { lat: t.lat, lon: t.lon, label: t.name } : F.origin;
+      if (!km) {
+        var idx = COMMUNES.findIndex(function (x) { return x.name === base.label && Math.abs(x.lat - base.lat) < 1e-6; });
+        F.origin = null; F.dist = 0; F.commune = idx;
+        applyFilters(); if (idx >= 0) flyToTown(COMMUNES[idx]); return;
+      }
+      F.commune = -1; F.origin = base; F.dist = km;
+      applyFilters(); map.flyToBounds(L.latLng(base.lat, base.lon).toBounds(km * 2000), { duration: 0.6 }); return;
+    }
+    else if (b.id === 'moreCuisines') { showAllCuisines = !showAllCuisines; if (!showAllCuisines && F.countries.size) showAllCuisines = true; renderDrawer(); return; }
+    else if (b.id === 'moreToggle') { showMore = !(showMore || moreCount() > 0); renderDrawer(); return; }
     else return;
     applyFilters();
   }
@@ -938,13 +1072,17 @@
     else if (t.id === 'whenTime') { F.when.min = +t.value; applyFilters(); }
     else if (t.id === 'distRange') {
       var v = DIST_STEPS[+t.value]; F.dist = v; applyFilters();
-      if (v) map.flyToBounds(L.latLng(me.lat, me.lon).toBounds(v * 2000), { duration: 0.6 });
+      if (v && me) map.flyToBounds(L.latLng(me.lat, me.lon).toBounds(v * 2000), { duration: 0.6 });
     }
   }
+  var townTimer;
   function onDrawerInput(e) {
     if (e.target.id === 'distRange') {
-      var v = DIST_STEPS[+e.target.value];
-      $('distOut').textContent = v ? String(v).replace('.', ',') + ' km' : 'Partout';
+      $('distOut').textContent = String(DIST_STEPS[+e.target.value]).replace('.', ',') + ' km';
+    } else if (e.target.id === 'townInput') {
+      townQuery = e.target.value;
+      clearTimeout(townTimer);
+      townTimer = setTimeout(renderDrawer, 120);
     }
   }
 
