@@ -1,0 +1,10 @@
+// Tablée — le petit serveur de l'IA.
+// Il reçoit la phrase du visiteur ("une pizza pas chère ce soir à Amiens")
+// et renvoie les filtres du site, en JSON. Il ne voit ni ne garde aucune donnée perso.
+{
+  "name": "tablee-ai",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "ai": { "binding": "AI" },
+  "workers_dev": true
+}

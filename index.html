@@ -42,6 +42,10 @@
   </header>
 
   <div class="quickbar" id="quickbar" aria-label="Filtres rapides">
+    <button class="chip chip-ai" id="btnAi" type="button" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg>
+      Décrire mon envie
+    </button>
     <button class="chip chip-filters" id="btnFilters" type="button" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
       Filtres <em id="filterCount" class="pill-count" hidden>0</em>
@@ -81,6 +85,7 @@
           </button>
         </div>
       </div>
+      <div class="ai-summary" id="aiSummary" hidden></div>
       <div class="active-filters" id="activeFilters"></div>
       <ol class="results" id="results" aria-label="Liste des restaurants"></ol>
       <div class="empty" id="empty" hidden>
@@ -91,6 +96,7 @@
           <button class="btn" type="button" id="btnZoomOut">Élargir la zone</button>
           <button class="btn btn-soft" type="button" id="btnResetEmpty">Retirer les filtres</button>
         </div>
+        <div class="relax" id="relax" hidden></div>
       </div>
       <button class="more" id="more" type="button" hidden>Voir plus de restaurants</button>
       <footer class="credits">
@@ -135,6 +141,26 @@
     </footer>
   </aside>
 
+  <div class="ai-backdrop" id="aiBackdrop" hidden></div>
+  <section class="ai-box" id="aiBox" role="dialog" aria-modal="true" aria-labelledby="aiTitle" hidden>
+    <button class="icon-btn ai-close" id="aiClose" type="button" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <div class="ai-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg></div>
+    <h2 id="aiTitle">Qu’est-ce qui vous ferait envie&nbsp;?</h2>
+    <p class="ai-help">Écrivez comme vous parlez&nbsp;: le plat, la ville, le prix, l’heure, les envies… L’IA ne garde que les restaurants qui cochent <b>toutes</b> vos conditions.</p>
+    <form id="aiForm" autocomplete="off">
+      <textarea id="aiText" rows="3" maxlength="400" placeholder="Ex. : une pizza pas chère ce soir à Amiens, avec terrasse" aria-label="Décrivez ce que vous voulez manger"></textarea>
+      <div class="ai-examples" id="aiExamples" aria-label="Exemples">
+        <button type="button">Des sushis à emporter à Lille ce soir</button>
+        <button type="button">Un resto chic pour samedi midi à Arras</button>
+        <button type="button">Manger halal, pas cher, près de moi</button>
+        <button type="button">Une crêperie ouverte dimanche, accessible en fauteuil</button>
+        <button type="button">Un estaminet avec terrasse à Lille, pas une chaîne</button>
+      </div>
+      <p class="ai-error" id="aiError" role="alert" hidden></p>
+      <button class="btn btn-primary ai-go" id="aiGo" type="submit"><span>Trouver mes restaurants</span></button>
+      <p class="ai-note">L’IA traduit votre phrase en filtres&nbsp;; vous pouvez ensuite les modifier un par un.</p>
+    </form>
+  </section>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="lib/leaflet/leaflet.js"></script>

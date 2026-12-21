@@ -37,3 +37,16 @@ range chaque lieu dans sa commune (contours de geo.api.gouv.fr) et écrit `data/
 - `js/hours.js` — lecture des horaires OSM
 - `scripts/fetch-restos.mjs` — fabrique `data/restos.json`
 - `tests/hours.test.js` — `npm test`
+
+## L’IA « Décrire mon envie »
+
+Le visiteur écrit sa demande en français (« une pizza pas chère ce soir à Amiens, avec terrasse »).
+Le petit serveur `ai/` (un Worker Cloudflare, modèle Workers AI Gemma) la traduit en filtres :
+cuisine, pays, prix, heure d’ouverture, régime, services, ville, distance… La page applique ensuite
+ces filtres sur ses propres données. L’IA n’invente donc jamais de restaurant : chaque résultat coche
+toutes les conditions, et chaque condition reste une puce qu’on peut retirer.
+Sans résultat, la page propose la ou les conditions à retirer, avec le nombre de restos obtenus.
+
+- En ligne : `https://tablee-ai.ciril8596.workers.dev/parse` (seuls le site GitHub Pages et `localhost:6550` peuvent l’appeler, 25 demandes / 10 min par IP).
+- Mettre à jour : `cd ai && npx wrangler deploy`.
+- Tester en local : `cd ai && npx wrangler dev --port 8790`, puis ouvrir `http://localhost:6550/?ai=local`.

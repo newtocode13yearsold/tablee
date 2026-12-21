@@ -86,6 +86,7 @@
       open: '', when: { day: 0, min: 12 * 60 + 30 }, unknownHours: false,
       diets: new Set(), services: new Set(), local: false,
       withHours: false, withPhone: false, withWeb: false, dist: 0, favs: false, text: '',
+      commune: -1, origin: null,
     };
   }
 
@@ -142,7 +143,12 @@
   function has(r, flag) { return (r.flags & BIT[flag]) !== 0; }
   var FACETS = {
     genre: function (r) { return !F.genres.size || F.genres.has(r.g.id); },
-    country: function (r) { return !F.countries.size || F.countries.has(r.country); },
+    country: function (r) {
+      if (!F.countries.size || F.countries.has(r.country)) return true;
+      // « couscous » = Oriental + Maghreb : un resto oriental dont on ne connaît pas le pays reste dedans.
+      return !r.country && F.genres.size > 0 && F.genres.has(r.g.id);
+    },
+    place: function (r) { return F.commune < 0 || r.commune === COMMUNES[F.commune]; },
     price: function (r) { return !F.prices.size || F.prices.has(r.price); },
     kind: function (r) { return F.kind === 'all' || (F.kind === 'fast' ? r.fast : !r.fast); },
     open: function (r) {
@@ -167,7 +173,7 @@
     info: function (r) {
       return (!F.withHours || !!r.hours) && (!F.withPhone || !!r.phone) && (!F.withWeb || !!r.web);
     },
-    dist: function (r) { return !F.dist || !me || meters(me.lat, me.lon, r.lat, r.lon) <= F.dist * 1000; },
+    dist: function (r) { var o = F.origin || me; return !F.dist || !o || meters(o.lat, o.lon, r.lat, r.lon) <= F.dist * 1000; },
     favs: function (r) { return !F.favs || favs.has(r.id); },
     text: function (r) { return !F.text || r.search.indexOf(F.text) !== -1; },
   };
@@ -181,7 +187,7 @@
   }
   function activeCount() {
     return F.genres.size + F.countries.size + F.prices.size + (F.kind !== 'all') + (F.open ? 1 : 0) +
-      F.diets.size + F.services.size + F.local + F.withHours + F.withPhone + F.withWeb + (F.dist ? 1 : 0) + F.favs + (F.text ? 1 : 0);
+      F.diets.size + F.services.size + F.local + F.withHours + F.withPhone + F.withWeb + (F.dist ? 1 : 0) + F.favs + (F.text ? 1 : 0) + (F.commune >= 0 ? 1 : 0);
   }
 
   function applyFilters(opts) {
@@ -334,6 +340,8 @@
     $('countSub').textContent = sub.join(' · ');
     $('empty').hidden = n > 0;
     $('more').hidden = shown >= n;
+    renderAiSummary();
+    renderRelax();
   }
 
   function cardHtml(r) {
@@ -544,6 +552,9 @@
     if (nText) out.push({ kind: 'text', q: q, raw: raw.trim(), ico: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
       label: 'Tous les restos contenant « ' + raw.trim() + ' »', sub: 'Dans le nom, la cuisine ou la ville', count: plural(nText, 'resto', 'restos') });
 
+    if (raw.trim().split(/\s+/).length >= 3) {
+      out.unshift({ kind: 'ai', raw: raw.trim(), cls: ' sg-ai', ico: SPARK, label: 'Demander à l’IA', sub: '« ' + raw.trim() + ' »', count: '' });
+    }
     sgItems = out.filter(function (o) { return !o.title; });
     sgIndex = sgItems.length ? 0 : -1;
     if (!out.length) {
@@ -554,7 +565,7 @@
         if (o.title) return '<li class="sg-title" role="presentation">' + o.title + '</li>';
         i++;
         var label = esc(o.label);
-        return '<li class="sg" role="option" data-i="' + i + '" aria-selected="' + (i === sgIndex) + '" id="sg' + i + '">' +
+        return '<li class="sg' + (o.cls || '') + '" role="option" data-i="' + i + '" aria-selected="' + (i === sgIndex) + '" id="sg' + i + '">' +
           '<span class="sg-ico">' + o.ico + '</span><span class="sg-main"><b>' + label + '</b><small>' + esc(o.sub) + '</small></span>' +
           (o.count ? '<span class="sg-count">' + o.count + '</span>' : '') + '</li>';
       }).join('');
@@ -591,6 +602,9 @@
     } else if (o.kind === 'resto') {
       $('q').value = ''; $('qClear').hidden = true;
       openDetail(o.r.id);
+    } else if (o.kind === 'ai') {
+      $('q').value = ''; $('qClear').hidden = true;
+      openAi(o.raw, true);
     } else if (o.kind === 'text') {
       F.text = o.q; applyFilters();
       fitToFiltered();
@@ -636,7 +650,7 @@
     var day = F.when.day < 2 ? DAYS_LABEL[F.when.day].toLowerCase() : d.toLocaleDateString('fr-FR', { weekday: 'long' });
     return 'Ouvert ' + day + ' à ' + String(Math.floor(F.when.min / 60)).padStart(2, '0') + 'h' + String(F.when.min % 60).padStart(2, '0');
   }
-  function renderActiveFilters() {
+  function buildChips() {
     var chips = [];
     function chip(label, fn) { chips.push({ label: label, fn: fn }); }
     F.genres.forEach(function (g) { chip(EMOJI[g] + ' ' + Cuisines.BY_ID[g].short, function () { F.genres.delete(g); }); });
@@ -650,9 +664,14 @@
     if (F.withHours) chip('Horaires connus', function () { F.withHours = false; });
     if (F.withPhone) chip('Avec téléphone', function () { F.withPhone = false; });
     if (F.withWeb) chip('Avec site web', function () { F.withWeb = false; });
-    if (F.dist) chip('À moins de ' + String(F.dist).replace('.', ',') + ' km', function () { F.dist = 0; });
+    if (F.commune >= 0) chip('📍 ' + COMMUNES[F.commune].name, function () { F.commune = -1; });
+    if (F.dist) chip('À moins de ' + String(F.dist).replace('.', ',') + ' km' + (F.origin ? ' de ' + F.origin.label : ''), function () { F.dist = 0; F.origin = null; });
     if (F.favs) chip('♥ Mes favoris', function () { F.favs = false; });
-    if (F.text) chip('« ' + F.text + ' »', function () { F.text = ''; $('q').value = ''; $('qClear').hidden = true; });
+    if (F.text) chip('« ' + F.text + ' »', function () { F.text = ''; });
+    return chips;
+  }
+  function renderActiveFilters() {
+    var chips = buildChips();
     var box = $('activeFilters');
     box.innerHTML = chips.map(function (c, i) {
       return '<button class="af" type="button" data-af="' + i + '" aria-label="Retirer le filtre ' + esc(c.label) + '">' + esc(c.label) + '<b aria-hidden="true">×</b></button>';
@@ -660,11 +679,12 @@
     box.onclick = function (e) {
       var b = e.target.closest('[data-af]'); if (!b) return;
       if (b.dataset.af === 'all') resetFilters();
-      else { chips[+b.dataset.af].fn(); applyFilters({ keepScroll: true }); }
+      else { chips[+b.dataset.af].fn(); if (!F.text) { $('q').value = ''; $('qClear').hidden = true; } applyFilters({ keepScroll: true }); }
     };
   }
   function resetFilters() {
-    var fav = false; F = defaultFilters(); F.favs = fav;
+    F = defaultFilters();
+    aiState = null;
     $('q').value = ''; $('qClear').hidden = true;
     applyFilters();
   }
@@ -829,8 +849,8 @@
   }
 
   /* ---------- position ---------- */
-  function locate() {
-    if (!navigator.geolocation) { toast('Votre navigateur ne donne pas la position'); return; }
+  function locate(done) {
+    if (!navigator.geolocation) { toast('Votre navigateur ne donne pas la position'); if (done) done(false); return; }
     toast('Recherche de votre position…');
     navigator.geolocation.getCurrentPosition(function (p) {
       me = { lat: p.coords.latitude, lon: p.coords.longitude };
@@ -838,12 +858,14 @@
       else meMarker = L.marker([me.lat, me.lon], { icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18] }), interactive: false, zIndexOffset: 6000 }).addTo(map);
       if (!regionBounds.pad(0.05).contains([me.lat, me.lon])) toast('Vous semblez hors des Hauts-de-France : on vous montre quand même les restos les plus proches.');
       else $('toast').hidden = true;
+      if (done) { done(true); return; }
       $('sort').value = 'near';
       map.flyTo([me.lat, me.lon], 15, { duration: 0.8 });
       if (!$('drawer').hidden) renderDrawer();
       if (isMobile()) setSheet(false);
     }, function (err) {
       toast(err.code === 1 ? 'Position refusée : autorisez-la dans votre navigateur' : 'Position introuvable pour le moment');
+      if (done) done(false);
     }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
   }
 
@@ -922,7 +944,7 @@
       F.favs = !F.favs; applyFilters();
       if (F.favs) fitToFiltered();
     });
-    $('btnLocate').addEventListener('click', locate);
+    $('btnLocate').addEventListener('click', function () { locate(); });
     $('sort').addEventListener('change', function () { refreshList(); });
     $('more').addEventListener('click', renderMore);
     $('btnZoomOut').addEventListener('click', function () { map.zoomOut(2); });
@@ -967,7 +989,8 @@
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if (!$('drawer').hidden) closeDrawer();
+      if (!$('aiBox').hidden) closeAi();
+      else if (!$('drawer').hidden) closeDrawer();
       else if (!$('detail').hidden) closeDetail();
     });
     // Piège à focus simple dans le tiroir
@@ -998,6 +1021,248 @@
   function fromHash() {
     var m = /#r=([nwr]\d+)/.exec(location.hash);
     if (m && BY_ID[m[1]]) openDetail(m[1]);
+  }
+
+  /* ---------- IA : « Décrire mon envie » ----------
+   * La phrase part au petit serveur (ai/src/index.js), qui renvoie des filtres.
+   * On les applique comme si le visiteur les avait cochés : chaque restaurant
+   * affiché respecte donc toutes ses conditions, et il peut en retirer une à une. */
+  var AI_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /[?&]ai=local/.test(location.search)
+    ? 'http://localhost:8790/parse' : 'https://tablee-ai.ciril8596.workers.dev/parse';
+  var SPARK = '<svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/></svg>';
+  var WEEKDAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+  var aiState = null;   // { text, summary, warn }
+  var aiBusy = false, aiFocusBack = null;
+
+  function openAi(prefill, autorun) {
+    aiFocusBack = document.activeElement;
+    $('aiBox').hidden = false; $('aiBackdrop').hidden = false;
+    $('aiError').hidden = true;
+    if (prefill != null) $('aiText').value = prefill;
+    else if (aiState) $('aiText').value = aiState.text;
+    var t = $('aiText');
+    if (!isMobile() || !autorun) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    if (autorun && t.value.trim()) runAi(t.value.trim());
+  }
+  function closeAi() {
+    $('aiBox').hidden = true; $('aiBackdrop').hidden = true;
+    if (aiFocusBack && aiFocusBack.focus) aiFocusBack.focus();
+  }
+  function aiFail(msg) {
+    $('aiError').textContent = msg; $('aiError').hidden = false;
+  }
+  function setBusy(b) {
+    aiBusy = b;
+    var go = $('aiGo');
+    go.disabled = b; go.classList.toggle('is-busy', b);
+    go.querySelector('span').textContent = b ? 'L’IA réfléchit' : 'Trouver mes restaurants';
+  }
+
+  function runAi(text) {
+    if (aiBusy) return;
+    if (text.length < 3) { aiFail('Décrivez ce que vous voulez manger, par exemple « une pizza ce soir à Lille ».'); return; }
+    $('aiError').hidden = true;
+    setBusy(true);
+    var d = new Date();
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    var now = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 25000);
+    fetch(AI_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text, now: now, weekday: WEEKDAYS[d.getDay()] }),
+      signal: ctrl ? ctrl.signal : undefined,
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || 'Erreur ' + r.status); return j; });
+    }).then(function (res) {
+      clearTimeout(timer); setBusy(false);
+      var f = res.filters;
+      if (!f || isEmptyAi(f)) { aiFail(res.summary || 'Je n’ai pas compris ce que vous voulez manger. Essayez avec un plat, une ville ou une heure.'); return; }
+      applyAi(f, text, res.summary || '');
+    }).catch(function (e) {
+      clearTimeout(timer); setBusy(false);
+      aiFail(e.name === 'AbortError' ? 'L’IA met trop de temps à répondre. Réessayez.' : (e.message && !/fetch|network/i.test(e.message) ? e.message : 'Impossible de joindre l’IA. Vérifiez votre connexion.'));
+    });
+  }
+  function isEmptyAi(f) {
+    return !f.genres.length && !f.countries.length && !f.prices.length && f.kind === 'all' && f.when === 'none' &&
+      !f.diets.length && !f.services.length && !f.independent && !f.needPhone && !f.needWebsite && !f.place && !f.nearMe && !f.name;
+  }
+
+  /** « Lille », « vieux lille », « St Quentin » → la commune la plus probable (index) ou -1. */
+  function findCommune(name) {
+    var n = norm(name);
+    if (!n) return -1;
+    var best = -1, bestPop = -1;
+    function pick(test) {
+      COMMUNES.forEach(function (c, i) { if (test(c) && c.pop > bestPop) { best = i; bestPop = c.pop; } });
+      return best;
+    }
+    if (pick(function (c) { return c.norm === n; }) >= 0) return best;
+    if (pick(function (c) { return c.norm.indexOf(n) === 0; }) >= 0) return best;
+    return pick(function (c) { return c.norm.length > 3 && (' ' + n + ' ').indexOf(' ' + c.norm + ' ') !== -1; });
+  }
+
+  function applyAi(f, text, summary) {
+    var warn = [];
+    F = defaultFilters();
+    f.genres.forEach(function (g) { if (Cuisines.BY_ID[g]) F.genres.add(g); });
+    f.countries.forEach(function (c) { if (Cuisines.COUNTRIES[c]) F.countries.add(c); });
+    f.prices.forEach(function (p) { F.prices.add(p); });
+    F.kind = f.kind;
+    if (f.when === 'now') F.open = 'now';
+    if (f.when === 'at') {
+      var t = /^(\d\d):(\d\d)$/.exec(f.time) || [0, '20', '00'];
+      F.open = 'at';
+      F.when = { day: f.day, min: Math.min(23 * 60 + 30, Math.round((+t[1] * 60 + +t[2]) / 30) * 30) };
+    }
+    f.diets.forEach(function (d) { F.diets.add(d); });
+    f.services.forEach(function (s) { F.services.add(s); });
+    F.local = f.independent; F.withPhone = f.needPhone; F.withWeb = f.needWebsite;
+    if (f.name) { F.text = norm(f.name); }
+    $('q').value = ''; $('qClear').hidden = true;
+    $('sort').value = f.sort;
+
+    var town = -1;
+    if (f.place) {
+      town = findCommune(f.place);
+      if (town < 0) warn.push('Je ne trouve pas « ' + f.place + ' » dans les Hauts-de-France : je cherche partout.');
+      else if (f.maxKm) { var c = COMMUNES[town]; F.origin = { lat: c.lat, lon: c.lon, label: c.name }; F.dist = f.maxKm; }
+      else F.commune = town;
+    }
+    aiState = { text: text, summary: summary, warn: warn };
+    closeAi();
+
+    function finish() {
+      applyFilters();
+      if (isMobile()) setSheet(true);
+      if (filtered.length && filtered.length <= 3000) fitToFiltered();
+      else if (F.origin || me && F.dist) { var o = F.origin || me; map.flyTo([o.lat, o.lon], 13, { duration: 0.8 }); }
+      else if (town >= 0) map.flyTo([COMMUNES[town].lat, COMMUNES[town].lon], 13, { duration: 0.8 });
+    }
+    if (f.nearMe && !F.origin && town < 0) {
+      F.dist = f.maxKm || 3;
+      if (me) { $('sort').value = 'near'; finish(); return; }
+      toast('Recherche de votre position…');
+      locate(function (ok) {
+        if (!ok) { F.dist = 0; aiState.warn.push('Sans votre position, je cherche dans toute la région.'); }
+        else { $('toast').hidden = true; $('sort').value = 'near'; }
+        finish();
+      });
+      return;
+    }
+    finish();
+  }
+
+  /** Combien de restaurants on aurait avec F modifié par fn (sans rien changer à l'écran). */
+  function cloneF(f) {
+    var c = {};
+    Object.keys(f).forEach(function (k) {
+      var v = f[k];
+      c[k] = v instanceof Set ? new Set(v) : (v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+    });
+    return c;
+  }
+  function countIf(fn) {
+    var saved = F;
+    F = cloneF(saved);
+    fn();
+    var n = 0;
+    for (var i = 0; i < ALL.length; i++) if (matches(ALL[i])) n++;
+    F = saved;
+    return n;
+  }
+
+  function renderAiSummary() {
+    var box = $('aiSummary');
+    if (!aiState) { box.hidden = true; return; }
+    var n = filtered.length;
+    var unknown = 0;
+    if (F.open && !F.unknownHours) unknown = countIf(function () { F.unknownHours = true; }) - n;
+    box.innerHTML =
+      '<p class="ai-q">Vous&nbsp;: « ' + esc(aiState.text) + ' »</p>' +
+      '<p class="ai-s">' + SPARK + esc(aiState.summary || 'Voici ce que j’ai trouvé.') + '</p>' +
+      '<p class="ai-n">' + (n ? '<b>' + plural(n, 'restaurant correspond', 'restaurants correspondent') + '</b> à toutes vos conditions.' : 'Aucun restaurant ne coche toutes vos conditions.') + '</p>' +
+      (unknown > 0 ? '<p class="ai-warn">+ ' + plural(unknown, 'autre restaurant', 'autres restaurants') + ' dont on ne connaît pas les horaires. <a href="#" data-ai="unknown">Les inclure</a></p>' : '') +
+      aiState.warn.map(function (w) { return '<p class="ai-warn">' + esc(w) + '</p>'; }).join('') +
+      '<div class="ai-acts"><button type="button" data-ai="edit">Modifier ma demande</button><button type="button" data-ai="clear">Effacer</button></div>';
+    box.hidden = false;
+  }
+
+  function renderRelax() {
+    var box = $('relax');
+    $('empty').querySelector('h3').textContent = 'Aucun restaurant ici avec ces filtres';
+    if (filtered.length || !activeCount()) { box.hidden = true; box.innerHTML = ''; return; }
+    var opts = buildChips().map(function (c) { return { label: 'Sans « ' + c.label + ' »', fn: c.fn }; });
+    if (F.open && !F.unknownHours) opts.push({ label: 'Inclure les horaires inconnus', fn: function () { F.unknownHours = true; } });
+    if (F.commune >= 0) {
+      var c = COMMUNES[F.commune];
+      opts.push({ label: 'Jusqu’à 10 km autour de ' + c.name, fn: function () { F.commune = -1; F.origin = { lat: c.lat, lon: c.lon, label: c.name }; F.dist = 10; } });
+    }
+    opts.forEach(function (o) { o.n = countIf(o.fn); });
+    var title = 'En retirant une seule condition';
+    var single = opts.filter(function (o) { return o.n > 0; });
+    if (!single.length) {
+      // Aucune condition seule ne suffit : on en retire plusieurs, toujours celle qui « libère » le plus.
+      var removed = [], left = opts.slice();
+      var apply = function () { removed.forEach(function (o) { o.fn(); }); };
+      for (var k = 0; k < 4 && left.length; k++) {
+        var best = null;
+        left.forEach(function (o) {
+          var n = countIf(function () { apply(); o.fn(); });
+          if (!best || n > best.n) best = { o: o, n: n };
+        });
+        removed.push(best.o); left.splice(left.indexOf(best.o), 1);
+        if (best.n > 0) {
+          single = [{ label: removed.map(function (o) { return o.label.replace(/^Sans /, ''); }).join(' + ').replace(/^/, 'Sans '), n: best.n,
+            fn: (function (list) { return function () { list.forEach(function (o) { o.fn(); }); }; })(removed.slice()) }];
+          title = 'En retirant ' + removed.length + ' conditions';
+          break;
+        }
+      }
+    }
+    opts = single.sort(function (a, b) { return b.n - a.n; }).slice(0, 4);
+    if (!opts.length) { box.hidden = true; return; }
+    $('empty').querySelector('h3').textContent = 'Aucun restaurant ne coche toutes ces conditions';
+    box.innerHTML = '<h4>' + title + '</h4>' + opts.map(function (o, i) {
+      return '<button type="button" data-relax="' + i + '"><span>' + esc(o.label) + '</span><b>' + plural(o.n, 'resto', 'restos') + '</b></button>';
+    }).join('');
+    box.hidden = false;
+    box.onclick = function (e) {
+      var b = e.target.closest('[data-relax]'); if (!b) return;
+      opts[+b.dataset.relax].fn();
+      applyFilters();
+      fitToFiltered();
+    };
+  }
+
+  function bindAi() {
+    $('btnAi').addEventListener('click', function () { openAi(null, false); });
+    $('aiClose').addEventListener('click', closeAi);
+    $('aiBackdrop').addEventListener('click', closeAi);
+    $('aiForm').addEventListener('submit', function (e) { e.preventDefault(); runAi($('aiText').value.trim()); });
+    $('aiText').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runAi($('aiText').value.trim()); }
+    });
+    $('aiExamples').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      $('aiText').value = b.textContent; runAi(b.textContent);
+    });
+    $('aiSummary').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-ai]'); if (!b) return;
+      e.preventDefault();
+      if (b.dataset.ai === 'edit') openAi(null, false);
+      else if (b.dataset.ai === 'clear') resetFilters();
+      else if (b.dataset.ai === 'unknown') { F.unknownHours = true; applyFilters(); }
+    });
+    // Piège à focus dans la fenêtre IA
+    $('aiBox').addEventListener('keydown', function (e) {
+      if (e.key !== 'Tab') return;
+      var f = $('aiBox').querySelectorAll('button:not([disabled]), textarea');
+      var first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
   }
 
   /* ---------- démarrage ---------- */
@@ -1042,6 +1307,7 @@
   initMap();
   initSheet();
   bind();
+  bindAi();
   fetch('data/restos.json')
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(load)
