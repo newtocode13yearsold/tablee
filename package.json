@@ -1,0 +1,11 @@
+{
+  "name": "tablee",
+  "private": true,
+  "description": "Tablée — tous les restaurants des Hauts-de-France sur une carte, avec des filtres simples.",
+  "scripts": {
+    "test": "node --test tests/hours.test.js",
+    "restos": "node scripts/fetch-restos.mjs",
+    "restos:refresh": "node scripts/fetch-restos.mjs --refresh",
+    "start": "npx -y serve . -l 6550"
+  }
+}

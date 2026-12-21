@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tablée — Trouvez où manger dans les Hauts-de-France</title>
+  <meta name="description" content="Tous les restaurants des Hauts-de-France sur une carte : filtrez par type de cuisine, pays, prix, horaires, végétarien, terrasse… et trouvez votre table en quelques secondes.">
+  <meta name="theme-color" content="#1d1b2f">
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="lib/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Tablée, accueil">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="currentColor"/><circle cx="16" cy="16" r="8.5" fill="none" stroke="#fff" stroke-width="2"/><path d="M5.5 9v6.5M4 9v4.2c0 1 .7 1.8 1.5 1.8S7 14.2 7 13.2V9M5.5 15.5V23M26.5 9c-1.3 0-2.3 2-2.3 4.6 0 1.6.9 2.4 1.6 2.4V23" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-text"><b>Tablée</b><small>Hauts-de-France</small></span>
+    </a>
+
+    <div class="search" role="search">
+      <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" autocomplete="off" spellcheck="false"
+        placeholder="Une ville, une cuisine, un restaurant…" aria-label="Rechercher une ville, une cuisine ou un restaurant"
+        aria-autocomplete="list" aria-controls="suggest" aria-expanded="false">
+      <button id="qClear" class="search-clear" type="button" aria-label="Effacer la recherche" hidden>×</button>
+      <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+    </div>
+
+    <div class="top-actions">
+      <button id="btnLocate" class="btn-ghost" type="button" title="Restaurants près de moi">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg>
+        <span>Près de moi</span>
+      </button>
+      <button id="btnFavs" class="btn-ghost" type="button" aria-pressed="false" title="Mes favoris">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg>
+        <span>Favoris</span><em id="favCount" class="pill-count" hidden>0</em>
+      </button>
+    </div>
+  </header>
+
+  <div class="quickbar" id="quickbar" aria-label="Filtres rapides">
+    <button class="chip chip-filters" id="btnFilters" type="button" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+      Filtres <em id="filterCount" class="pill-count" hidden>0</em>
+    </button>
+    <button class="chip" type="button" data-quick="open">
+      <span class="dot dot-open" aria-hidden="true"></span>Ouvert maintenant
+    </button>
+    <button class="chip" type="button" data-quick="price1">€ Petit prix</button>
+    <button class="chip" type="button" data-quick="vegetarian">Végétarien</button>
+    <button class="chip" type="button" data-quick="terrace">Terrasse</button>
+    <button class="chip" type="button" data-quick="local">Indépendants</button>
+    <span class="quick-sep" aria-hidden="true"></span>
+    <div class="quick-genres" id="quickGenres"></div>
+  </div>
+
+  <main class="layout">
+    <section class="panel" id="panel" aria-label="Résultats">
+      <div class="sheet-handle" id="sheetHandle" aria-hidden="true"><span></span></div>
+      <div class="panel-head">
+        <div class="count-block">
+          <p class="count" id="count" aria-live="polite">Chargement des restaurants…</p>
+          <p class="count-sub" id="countSub"></p>
+        </div>
+        <div class="panel-tools">
+          <label class="sort">
+            <span class="sr-only">Trier</span>
+            <select id="sort">
+              <option value="near">Les plus proches</option>
+              <option value="open">Ouverts d’abord</option>
+              <option value="best">Fiches les plus complètes</option>
+              <option value="name">Nom (A → Z)</option>
+            </select>
+          </label>
+          <button class="btn-dice" id="btnSurprise" type="button" title="Choisir un restaurant au hasard parmi les résultats">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/></svg>
+            <span>Surprenez-moi</span>
+          </button>
+        </div>
+      </div>
+      <div class="active-filters" id="activeFilters"></div>
+      <ol class="results" id="results" aria-label="Liste des restaurants"></ol>
+      <div class="empty" id="empty" hidden>
+        <div class="empty-art" aria-hidden="true">🍽️</div>
+        <h3>Aucun restaurant ici avec ces filtres</h3>
+        <p>Essayez d’élargir la carte ou de retirer un filtre.</p>
+        <div class="empty-actions">
+          <button class="btn" type="button" id="btnZoomOut">Élargir la zone</button>
+          <button class="btn btn-soft" type="button" id="btnResetEmpty">Retirer les filtres</button>
+        </div>
+      </div>
+      <button class="more" id="more" type="button" hidden>Voir plus de restaurants</button>
+      <footer class="credits">
+        Données <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© les contributeurs OpenStreetMap</a> (ODbL),
+        mises à jour le <span id="updated">—</span>. Les prix sont <b>estimés</b> d’après le type de restaurant.
+        Il manque un resto ou une info est fausse&nbsp;? Corrigez-la sur OpenStreetMap, tout le monde en profite.
+      </footer>
+    </section>
+
+    <section class="mapwrap" aria-label="Carte">
+      <div id="map"></div>
+      <div class="map-legend" id="legend" hidden></div>
+      <button class="map-fab" id="btnList" type="button" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h0M4 12h0M4 18h0"/></svg>
+        Liste
+      </button>
+      <div class="loader" id="loader">
+        <div class="loader-plate" aria-hidden="true"></div>
+        <p>On dresse la table…</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fiche restaurant -->
+  <aside class="detail" id="detail" role="dialog" aria-modal="false" aria-labelledby="dName" hidden>
+    <div class="detail-card" id="detailCard"></div>
+  </aside>
+
+  <!-- Filtres -->
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+    <header class="drawer-head">
+      <h2 id="drawerTitle">Filtres</h2>
+      <button class="icon-btn" type="button" id="drawerClose" aria-label="Fermer les filtres">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="drawer-body" id="drawerBody"></div>
+    <footer class="drawer-foot">
+      <button class="btn btn-soft" type="button" id="btnReset">Tout effacer</button>
+      <button class="btn btn-primary" type="button" id="btnApply">Voir les restaurants</button>
+    </footer>
+  </aside>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="lib/leaflet/leaflet.js"></script>
+  <script src="lib/supercluster/supercluster.min.js"></script>
+  <script src="js/cuisines.js"></script>
+  <script src="js/hours.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
